@@ -2,7 +2,7 @@
 // also meant to stand as a picture on its own.
 //
 //     gcc -O2 -march=native -fopenmp example/lantern_lake.c src/stracer.c -o lantern_lake -lz -lm
-//     ./lantern_lake                      # 3840 x 2160 -> lantern_lake.png (about six minutes on four cores)
+//     ./lantern_lake                      # 3840 x 2160 -> lantern_lake.png (about seven minutes on four cores)
 //     ./lantern_lake 960 540 small.png    # a quick look
 //
 // Arguments: [width] [height] [out.png] [samples per pixel side, default 2] [raw.bin, optional: a header (width,
