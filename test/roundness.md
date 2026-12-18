@@ -107,8 +107,8 @@ No thing comes out flatter than it would without st_round: a thing's gain is nev
 global map alone shows it. Without any compression (the import, nothing set, W 480), st_round by default takes the
 models from rho 0.164 to 0.785 (median; geo-mean 0.160 to 0.418): every model up to 0.95 E of separation reaches 0.96
 to 1.00. Those at 0.955 to 0.965 E, next to the eyes' comfort limit (0.97 E), have little room for relief and reach
-0.07 to 0.61, about what they had; compression (st_warp_cw) is what makes room for them. Across the 36 regression scenes with the
-default left on, no scene gains black pixels.
+0.07 to 0.61, about what they had; compression (st_warp_cw) is what makes room for them. Across the 36 regression
+scenes with the default left on, no scene gains black pixels.
 
 It is tested two ways.
 
@@ -121,8 +121,8 @@ It is tested two ways.
   - The global map itself is now right for spheres: one that keeps it was left at its real place while the
     triangles around it were warped, so warped geometry passed in front of it. That fix took the global map's black
     pixels down from 111 to 18 (scene5), 125 to 22 (mscene5) and 155 to 34 (mscene10).
-  - Water under st_round: see "Water under st_round" below; it was the known limit of the first version (xscene10 and xscene11 lost about
-    half their relief), and those scenes now match the global map.
+  - Water under st_round: see "Water under st_round" below; it was the known limit of the first version (xscene10
+    and xscene11 lost about half their relief), and those scenes now match the global map.
   - With st_round off, every scene renders as before. The one change is scene5, by at most 4.5e-8: alpha cut-outs
     seen in the visible world now read their texture at the modelled triangle.
 - **Real imports** (test/rimport.py, models from the Khronos glTF sample assets and the common 3D test models): Duck,
