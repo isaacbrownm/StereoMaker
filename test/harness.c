@@ -125,6 +125,11 @@ int main(int argc, char **argv) {
         sky[20] = 0.5f; sky[21] = 1; sky[22] = 2.5f; sky[23] = 0.3f; sky[25] = 1; sky[27] = 7; sky[28] = 2; sky[47] = scene == 1 ? 1 : 3;
         sky[48] = 1; sky[49] = 4; sky[61] = 1; sky[62] = 1;
     }
+    if (scene == 1) {                                                  // a night sky over a deck in depth (dome)
+        sky[61] = 0.9f;
+        sky[40] = 1; sky[41] = 24; sky[42] = 0.05f; sky[43] = 0.5f; sky[44] = 0.8f; sky[46] = 0.1f;
+        sky[50] = 2; sky[51] = 0.15f; sky[52] = 2; sky[53] = 0.2f; sky[54] = 1; sky[55] = 0.4f; sky[56] = 0.8f; sky[58] = 0.6f;
+    }
     st_sky(sky);
     st_quality(4, 4, 2, 1, 0.06f, 1e9f, 0.75f);
     st_gi(scene == 2 ? 2 : 1, 6.0f);

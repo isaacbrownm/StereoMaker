@@ -631,10 +631,10 @@ static V3 sky_procedural(V3 d, int with_sun) {
         c = sky_stratus(c, d, e, mu);
     }
     if (SKYP[SKY_STARS] > 0 && e > 0.01f && d.z > 0.05f) c = sky_stars(c, d, e);
-    // the night sky's Milky Way and aurora: at infinity (they fuse with the stars), periodic in the copy coordinate
+    // the night sky's Milky Way and aurora: at infinity, periodic in the copy coordinate, and on the deck at the deck
+    // point's, like the stars they fuse with
     if ((SKYP[SKY_MILKY] > 0 || SKYP[SKY_AURORA] > 0) && e > 0.0f && d.z > 0.05f && !SKY_MEAN_ONLY) {
-        // BUG(next step): the Milky Way and aurora use d.x / (A d.z) where the stars and clouds use CL_UOVR (sky_u)
-        float u = copyc(d), el = asinf(clampf(e, -1, 1));
+        float u = sky_u(d), el = asinf(clampf(e, -1, 1));
         float vis = sstep(0.0f, 0.03f, e);
         if (SKYP[SKY_MILKY] > 0) c = sky_milky_way(c, u, el, vis);
         if (SKYP[SKY_AURORA] > 0) c = sky_aurora(c, u, el, vis);
