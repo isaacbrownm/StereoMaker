@@ -137,8 +137,8 @@ static int model_place(const Model *M, float size, float scale, const float *R, 
     shape_place(M->t0, R, base);
     int n = 0;
     n += snprintf(err + n, 300 - n, "%d triangles, %.2f m tall", SC.ntri - M->t0, (mx.y - mn.y) * k);
-    if (M->nojpeg) n += snprintf(err + n, 300 - n, "; %d JPEG image(s) left out (PNG only): their colour is "
-                                 "the material's own", M->nojpeg);
+    if (M->nojpeg) n += snprintf(err + n, 300 - n, "; %d JPEG image(s) left out (PNG only): plain values stand "
+                                 "in for them", M->nojpeg);
     if (M->nolines) snprintf(err + n, 300 - n, "; lines and points left out");
     return 1;
 }
@@ -168,7 +168,7 @@ static int obj_mtl(const char *objpath, const char *lib, ObjMat **mats, int *nm)
             *mats = realloc(*mats, sizeof(ObjMat) * (*nm + 1));
             m = &(*mats)[(*nm)++];
             memset(m, 0, sizeof *m);
-            snprintf(m->name, sizeof m->name, "%s", a);
+            snprintf(m->name, sizeof m->name, "%.63s", a);
             m->kd = V(0.7f, 0.7f, 0.7f);
             m->ns = 50;
         } else if (m && !strncmp(s, "Kd", 2)) sscanf(s + 2, "%f %f %f", &m->kd.x, &m->kd.y, &m->kd.z);
@@ -218,9 +218,10 @@ static int import_obj(const char *file, int thing, Model *M, char *err) {
         } else if (!strncmp(s, "usemtl", 6)) {
             char a[64];
             if (sscanf(s + 6, "%63s", a) == 1) for (int i = 0; i < nm; i++) if (!strcmp(mats[i].name, a)) {
-                int img = mats[i].map[0] ? load_image(mats[i].map) : 0;
-                if (mats[i].map[0] && !img) M->nojpeg++;
-                mat = model_material(mats[i].kd, sqrtf(2 / (mats[i].ns + 2)), 0, V(0, 0, 0), 0, img);
+                int img = mats[i].map[0] ? load_image(mats[i].map) : 0, lost = mats[i].map[0] && !img;
+                M->nojpeg += lost;                  // (a mid tone stands in for the image, as for glTF)
+                V3 kd = lost ? mul(mats[i].kd, 0.55f) : mats[i].kd;
+                mat = model_material(kd, sqrtf(2 / (mats[i].ns + 2)), 0, V(0, 0, 0), 0, img);
             }
         } else if (s[0] == 'f' && s[1] == ' ') {
             int vi[64], ti[64], ni[64], k = 0, okt = 1, okn = 1;
@@ -438,7 +439,45 @@ static uint32_t acc_index(const unsigned char *p, int ctype) {
     return p[0];
 }
 
-// the scene's material for glTF material m
+// the bytes of the image that texture tex shows (a PNG in a buffer view or a file; *n: their length), or 0
+static unsigned char *gltf_texture(Gltf *G, int tex, long *n) {
+    const Json *J = &G->J;
+    int src = jint(J, jat(J, jget(J, 0, "textures"), tex), "source", -1), img = jat(J, jget(J, 0, "images"), src);
+    char uri[4096] = "";
+    *n = 0;
+    if (img < 0) return 0;
+    if (jstr(J, jget(J, img, "uri"), uri, sizeof uri)) return gltf_uri(G, uri, n);
+    int bv = jat(J, jget(J, 0, "bufferViews"), jint(J, img, "bufferView", -1));
+    if (bv < 0) return 0;
+    int bi = jint(J, bv, "buffer", 0);
+    long off = jint(J, bv, "byteOffset", 0), len = jint(J, bv, "byteLength", 0);
+    if (bi < 0 || bi >= G->nbuf || !G->buf[bi] || off < 0 || len <= 0 || off + len > G->blen[bi]) return 0;
+    unsigned char *b = malloc((size_t)len);
+    memcpy(b, G->buf[bi] + off, (size_t)len);
+    *n = len;
+    return b;
+}
+
+// the mean of a texture's red, green and blue (0..1): 1 if it can be read, else 0 (a JPEG)
+static int gltf_texture_mean(Gltf *G, int tex, V3 *mean) {
+    long n;
+    unsigned char *b = gltf_texture(G, tex, &n);
+    int w, h;
+    unsigned char *px = b ? png_decode(b, n, &w, &h) : 0;
+    free(b);
+    if (!px) return 0;
+    double s[3] = {0, 0, 0};
+    for (long i = 0; i < (long)w * h; i++) for (int c = 0; c < 3; c++) s[c] += px[i * 4 + c];
+    free(px);
+    double k = 1.0 / (255.0 * w * h);
+    *mean = V((float)(s[0] * k), (float)(s[1] * k), (float)(s[2] * k));
+    return 1;
+}
+
+// The scene's material for glTF material m.  The colour image is used as it is; the metal and roughness image and
+// the glow image only through their means (a model of plain colour reads as one material).  An image that cannot be
+// read (a JPEG) leaves a mid tone in place of the colour, a surface that is not metal, and no glow, and is counted
+// for the report.
 static int gltf_material(Gltf *G, int m) {
     const Json *J = &G->J;
     int mats = jget(J, 0, "materials");
@@ -446,7 +485,7 @@ static int gltf_material(Gltf *G, int m) {
         return model_material(V(0.7f, 0.7f, 0.7f), 0.5f, 0, V(0, 0, 0), 0, 0);
     if (G->mat[m] >= 0) return G->mat[m];
     int o = jat(J, mats, m), pbr = jget(J, o, "pbrMetallicRoughness"), bcf = jget(J, pbr, "baseColorFactor");
-    V3 col = V(1, 1, 1), em = V(0, 0, 0);
+    V3 col = V(1, 1, 1), em = V(0, 0, 0), mean;
     if (bcf >= 0) col = jvec3(J, bcf, 1);
     int ef = jget(J, o, "emissiveFactor");
     if (ef >= 0) em = jvec3(J, ef, 0);
@@ -454,27 +493,34 @@ static int gltf_material(Gltf *G, int m) {
     float metal = (float)jnum(J, jget(J, pbr, "metallicFactor"), 1);
     int trx = jget(J, jget(J, o, "extensions"), "KHR_materials_transmission");
     float tr = (float)jnum(J, jget(J, trx, "transmissionFactor"), 0);
-    // its colour image (a PNG in a buffer view or a file)
     int image = 0, tex = jint(J, jget(J, pbr, "baseColorTexture"), "index", -1);
-    int src = jint(J, jat(J, jget(J, 0, "textures"), tex), "source", -1), img = jat(J, jget(J, 0, "images"), src);
-    if (img >= 0) {
-        char uri[4096] = "";
-        long n = 0;
-        unsigned char *b = 0;
-        int bv = jat(J, jget(J, 0, "bufferViews"), jint(J, img, "bufferView", -1));
-        if (jstr(J, jget(J, img, "uri"), uri, sizeof uri)) b = gltf_uri(G, uri, &n);
-        else if (bv >= 0) {
-            int bi = jint(J, bv, "buffer", 0);
-            long off = jint(J, bv, "byteOffset", 0), len = jint(J, bv, "byteLength", 0);
-            if (bi >= 0 && bi < G->nbuf && G->buf[bi] && off + len <= G->blen[bi]) {
-                b = malloc((size_t)len);
-                memcpy(b, G->buf[bi] + off, (size_t)len);
-                n = len;
-            }
-        }
-        if (b) image = image_add(b, n);
-        if (!image) G->M->nojpeg++;
+    if (tex >= 0) {
+        long n;
+        unsigned char *b = gltf_texture(G, tex, &n);
+        image = b ? image_add(b, n) : 0;
         free(b);
+        if (!image) {
+            col = mul(col, 0.55f);
+            G->M->nojpeg++;
+        }
+    }
+    tex = jint(J, jget(J, pbr, "metallicRoughnessTexture"), "index", -1);
+    if (tex >= 0) {
+        if (gltf_texture_mean(G, tex, &mean)) {
+            rough *= mean.y;
+            metal *= mean.z;
+        } else {
+            metal = 0;
+            G->M->nojpeg++;
+        }
+    }
+    tex = jint(J, jget(J, o, "emissiveTexture"), "index", -1);
+    if (tex >= 0) {
+        if (gltf_texture_mean(G, tex, &mean)) em = vm(em, mean);
+        else {
+            em = V(0, 0, 0);
+            G->M->nojpeg++;
+        }
     }
     G->mat[m] = model_material(col, rough, metal, em, tr, image);
     return G->mat[m];
