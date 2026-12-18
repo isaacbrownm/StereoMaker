@@ -652,16 +652,12 @@ static V3 sky_open(V3 d, int with_sun, int proc) {
 // the sky in direction d; rays heading down see the water's mirror of it, over the water's body colour.  lr: the
 // low-detail sky, for bounce light and irradiance - the panorama averaged down, or the clouds' mean.
 static V3 sky_dirx(V3 d, int with_sun, int proc, int lr) {
-    int lr_panorama = ENV && lr && !proc;
     if (WATER && d.y > 0) {
-        // BUG(next step): with lr set and no panorama, the sky seen in the water is not given SKY_MEAN_ONLY
-        // (full detail)
         float F = water_fresnel(d.y);
-        V3 dr = V(d.x, -d.y, d.z);
-        V3 r = lr_panorama ? env_lr(dr) : sky_open(dr, 0, proc);
+        V3 r = sky_dirx(V(d.x, -d.y, d.z), 0, proc, lr);      // the sky it mirrors (heading up), at the same detail
         return add(mul(vm(r, slot3(WP, WAT_TINT)), F), mul(slot3(WP, WAT_BODY), (1 - F) * 0.6f));
     }
-    if (lr_panorama) return env_lr(d);
+    if (ENV && lr && !proc) return env_lr(d);
     if (!lr) return sky_open(d, with_sun, proc);
     SKY_MEAN_ONLY = 1;
     V3 r = sky_open(d, with_sun, proc);
