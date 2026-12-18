@@ -136,7 +136,7 @@ static void scene_check(const Image *im) {
     for (int i = 0; i < SC.nth; i++) {
         const Thing *t = &SC.th[i];
         const Fuse *q = &f[i + 2];
-        if (t->fit < 0) continue;
+        if (t->fit < 0 || t->outside) continue;
         if (t->kind == K_LAMP && t->s0 == t->s1) continue;
         if (q->px == 0) {
             say("warning", "\"%s\" (line %d) is not seen: it is hidden behind something nearer, out of the frame, "

@@ -31,6 +31,7 @@ typedef struct {
     int t0, t1, s0, s1;            // its triangles [t0, t1) and spheres [s0, s1)
     V3 base;                       // the point it stands on (metres)
     float shrink;                  // the factor the fit made it smaller by (1: none)
+    int outside;                   // the fit found it out of the frame (said then, not again by the check)
 } Thing;
 
 typedef struct { float p[9], n[9], uv[6]; int mat, thing; unsigned char fl; } MTri;     // metres, y up
@@ -483,7 +484,7 @@ static void fit_camera(float fov) {
         V3 mn, mx;
         thing_box(t, &mn, &mx);
         if (t->fit < 0 || mn.x > mx.x) continue;
-        if (t->fit != FIT_JOIN) zn = zn > 0 ? minf(zn, maxf(mn.z, 0.05f)) : maxf(mn.z, 0.05f);
+        if (t->fit != FIT_JOIN && mn.z >= 0.05f) zn = zn > 0 ? minf(zn, mn.z) : mn.z;
         zfar = maxf(zfar, mx.z);
     }
     for (int i = 0; i < SC.nterr; i++) zfar = maxf(zfar, SC.terr[i].dist * 8);
@@ -537,10 +538,27 @@ static float group_excess(V3 mn, V3 mx) {
     return rep > 0 ? (mx.x - mn.x) * SC.D / z / (FIT_WIDTH * rep) : 0;
 }
 
+// report what lies outside the frame (once the camera and the sizes are final)
+static void fit_frame(void) {
+    float tb = (SC.h - SC.YH) / SC.D, tt = SC.YH / SC.D, ts = 0.5f * SC.w / SC.D;  // the tangents to the edges
+    for (int i = 0; i < SC.nth; i++) {
+        Thing *t = &SC.th[i];
+        V3 mn, mx;
+        thing_box(t, &mn, &mx);
+        if (t->fit < 0 || mn.x > mx.x || t->kind == K_LAMP) continue;
+        float z0 = maxf(mn.z, 0.05f), z1 = maxf(mx.z, 0.05f);
+        const char *side = (SC.eye_h - mx.y) / z0 > tb ? "below the bottom of" : (mn.y - SC.eye_h) / z1 > tt ?
+                           "above the top of" : mn.x / z1 > ts ? "right of" : -mx.x / z1 > ts ? "left of" : 0;
+        if (!side) continue;
+        say("warning", "\"%s\" (line %d) is %s the picture: move it into view, or farther away", t->name, t->line,
+            side);
+        t->outside = 1;
+    }
+}
+
 static void scene_fit(void) {
     SC.YH = SC.h * SC.horizon;
-    // what is in view: drop what is behind the eyes, report what is above or below the picture
-    float D0 = SC.w / (2 * tanf(SC.fov * PI / 360)), tb = (SC.h - SC.YH) / D0, tt = SC.YH / D0;
+    // what is in view: drop what is behind the eyes or around them
     for (int i = 0; i < SC.nth; i++) {
         Thing *t = &SC.th[i];
         V3 mn, mx;
@@ -552,13 +570,17 @@ static void scene_fit(void) {
             t->fit = -1;
             continue;
         }
-        float above = (SC.eye_h - mx.y) / maxf(mn.z, 0.05f), below = (mn.y - SC.eye_h) / maxf(mx.z, 0.05f);
-        if (above > tb) say("warning", "\"%s\" (line %d) is below the bottom of the picture: raise it, move it "
-                            "farther away, or lower the camera", t->name, t->line);
-        if (below > tt) say("warning", "\"%s\" (line %d) is above the top of the picture: lower it or move it farther "
-                            "away", t->name, t->line);
-        if (mn.z < 0.05f) say("warning", "\"%s\" (line %d) reaches behind the viewer: its near part is cut away",
-                              t->name, t->line);
+        if (mn.z < 0 && mn.x < 0 && mx.x > 0 && mn.y < SC.eye_h && mx.y > SC.eye_h) {      // the eyes are inside it
+            say("dropped", "\"%s\" (line %d) is around the viewer, who would see only its inside: things must be in "
+                "front", t->name, t->line);
+            t->fit = -1;
+            continue;
+        }
+        if (mn.z < 0.05f) {                     // no fit can help it, and its near side would set the whole scale
+            say("warning", "\"%s\" (line %d) reaches behind the viewer: its near part is cut away, and it is left at "
+                "its size", t->name, t->line);
+            if (t->fit == FIT_SHRINK) t->fit = FIT_KEEP;
+        }
     }
     int n = SC.nth, *g = malloc(sizeof(int) * (n + 1));
     V3 *gmn = malloc(sizeof(V3) * (n + 1)), *gmx = malloc(sizeof(V3) * (n + 1));
@@ -594,12 +616,13 @@ static void scene_fit(void) {
             line = SC.th[j].line < line ? SC.th[j].line : line;
         }
         say("fixed", "%s (line %d) %s %.1fx too wide for a stereogram at %.1f m, where a thing can be at most %.2f m "
-            "wide: made %.2fx smaller (to keep the size, put it about %.0f m away, or say fit=keep)", names, line,
-            members > 1 ? "were" : "was", x, z, wmax, k, z * x);
+            "wide: shrunk to %.2g%% of %s size (to keep the size, put it about %.0f m away, or say fit=keep)", names,
+            line, members > 1 ? "were" : "was", x, z, wmax, 100 * k, members > 1 ? "their" : "its", z * x);
     }
     free(g);
     free(gmn);
     free(gmx);
+    fit_frame();
 }
 
 // ------------------------------------------------------------------------------------------------------------------
