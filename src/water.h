@@ -200,11 +200,22 @@ static float wcell(float x, float y, int px, uint32_t sd, float st, uint32_t *hc
     *f2 = sqrtf(b2);
     return sqrtf(b1);
 }
-// depth coordinate along the water, in pieces: isotropic near, then held at two picture rows a piece where the water
-// foreshortens to slivers (continuous, with a continuous slope)
+// The depth coordinate along the water, in pieces.  A piece is round (dq = dzw / its size), but never under two picture
+// rows (dq <= c / zw^2), or the water, seen at a grazing angle, would show it as a sliver.  Its size is WAT_PIECE, but
+// nearer than z1 that is wider than a repeat, so wsurf_pieces narrows the piece to the repeat, A z, and it shrinks as
+// much in depth: round there too, not a ribbon.  Continuous, with a continuous slope.
 static float wsurf_q(float zw) {
-    float S = maxf(WP[WAT_PIECE], 1e-3f), rmin = 2.0f, zc = sqrtf(S * WY * D / rmin);
-    return zw < zc ? zw / S : zc / S + (WY * D / rmin) * (1 / zc - 1 / zw);
+    float S = maxf(WP[WAT_PIECE], 1e-3f), rmin = 2.0f, c = WY * D / rmin, zc = sqrtf(S * WY * D / rmin), z1 = D + S / A;
+    float zf = maxf(zw, z1);                                // from z1 on, size S: round, then held at two rows
+    float q = zf < zc ? zf / S : zc / S + c * (1 / zc - 1 / zf);
+    if (zw >= z1) return q;
+    float span = c * (1 / zw - 1 / z1);                     // zw..z1 held at two rows throughout ...
+    float d = c * A * (c * A - 4 * D);                      // ... but round (size A z) where that is taller: between
+    if (d > 0) {                                            // the roots of zw^2 = c A (zw - D)
+        float a = maxf(zw, (c * A - sqrtf(d)) / 2), b = minf(z1, (c * A + sqrtf(d)) / 2);
+        if (a < b) span -= c * (1 / a - 1 / b) - logf((b - D) / (a - D)) / A;
+    }
+    return q - span;
 }
 // how many pieces span one repeat at depth z (separation sep): a fixed world size, but none under WAT_PIECE_MIN
 // picture pixels, and at least one

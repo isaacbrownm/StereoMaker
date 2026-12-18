@@ -59,9 +59,34 @@ static void glossy_sampler_unbiased(void) {
     check(worst < 0.01f, "the glossy sampler's mean weight matches the BRDF it samples (within 1%)");
 }
 
+// the floating layer's depth coordinate grows as one piece's size a step: dq/dzw = 1 / min(WAT_PIECE, A z) (round,
+// and no wider than a repeat), but no more than two picture rows a piece allow (c / zw^2), from the camera to far off
+static void pieces_round_near(void) {
+    float worst = 0;
+    for (int s = 0; s < 3; s++) {
+        E = 640 / 7.0f;
+        D = 12 * E;
+        A = E / D;
+        WY = (float[]){40, 300, 2000}[s];
+        WP[WAT_PIECE] = (float[]){160, 80, 24}[s];
+        double c = WY * D / 2;
+        for (float z = 1.5f; z < 40 * D; z *= 1.1f) {                  // q over z .. 1.1 z against the slope's sum
+            double step = wsurf_q(D + 1.1f * z) - wsurf_q(D + z), want = 0, dz = 0.1 * z / 64;
+            for (int i = 0; i < 64; i++) {
+                double zi = z + (i + 0.5) * dz, zw = D + zi;
+                want += fmin(1 / fmin(WP[WAT_PIECE], A * zi), c / (zw * zw)) * dz;
+            }
+            worst = maxf(worst, fabsf((float)(step / want) - 1));
+        }
+    }
+    printf("    (largest difference: %.2f%%)\n", worst * 100);
+    check(worst < 0.01f, "floating pieces stay round near the camera, at least two rows tall (within 1%)");
+}
+
 int main(void) {
     metal_lobe_choice();
     glossy_sampler_unbiased();
+    pieces_round_near();
     printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures != 0;
 }
