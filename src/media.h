@@ -114,8 +114,8 @@ static float vols_at(V3 P) {
 // ------------------------------------------------------------------------------------------------------------------
 // THE WHOLE MEDIUM: the height fog plus the volumes.
 
-// Where the water is real (cw_round_water) the mist hugs the real plane, so a visible-world cell reads its height at its
-// real point: read at the visible point, the cells between the visible water and the plane y = WY count as under
+// Where the water is real (cw_round_water) the mist hugs the real plane, so a visible-world cell reads its height at
+// its real point: read at the visible point, the cells between the visible water and the plane y = WY count as under
 // water and get the full mist.  (Out of line: inlined, it changes how the callers fuse their arithmetic.)
 static __attribute__((noinline)) float fog_density_rw(V3 P) { return fog_density(cw_real(P)); }
 static inline float hfog_sig(V3 P) {

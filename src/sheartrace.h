@@ -237,7 +237,8 @@ typedef struct { st_bnode *n; int nn; st_box *ref; } st_btree;
 #define ST_BINS 32
 #define ST_MAXLEAF 8                    // primitives in a leaf: one SIMD block
 // Below this depth only degenerate input remains (centres that coincide): lists are then halved, which ends within
-// another 31 levels.  So no tree is deeper than ST_MAXDEPTH, and a traversal stack of 7 entries a level never overflows.
+// another 31 levels.  So no tree is deeper than ST_MAXDEPTH, and a traversal stack of 7 entries a level never
+// overflows.
 #define ST_SAHDEPTH 64
 #define ST_MAXDEPTH (ST_SAHDEPTH + 32)
 #define ST_GRAN 4                       // the SAH counts leaves in blocks of 4
