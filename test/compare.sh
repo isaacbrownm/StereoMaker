@@ -4,7 +4,8 @@
 R=$1; N=$2; fail=0
 for f in "$R"/scene*.bin "$R"/xscene*.bin "$R"/mscene*.bin; do
     b=$(basename "$f")
-    if cmp -s "$f" "$N/$b"; then echo "$b identical"
+    if [ ! -f "$N/$b" ]; then echo "$b MISSING in $N"; fail=1
+    elif cmp -s "$f" "$N/$b"; then echo "$b identical"
     else
         fail=1
         python3 - "$f" "$N/$b" <<'EOF'

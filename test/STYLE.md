@@ -1,6 +1,6 @@
 # Refactoring rules for the stracer sources
 
-Goal: code that is extremely easy to read, with no mess, and output that does not change.
+Goal: code that is extremely easy to read, with no mess, and output that only changes where a bug is fixed.
 
 ## Layout
 - `src/stracer.c` is a unity build: it includes the parts (`vec.h`, `noise.h`, `scene.h`, `implicit.h`, `world.h`, ...)
@@ -8,7 +8,7 @@ Goal: code that is extremely easy to read, with no mess, and output that does no
 - `src/sheartrace.h` is the ray core (BVH over a world that repeats under a shear). `src/implicit.h` holds the
   signed-distance surfaces.
 - The library is loaded from Python with ctypes. Every exported function of the engine (`st_camera`, `st_geometry`,
-  `st_render_aux`, ... see `out/symbols.txt` after a run) keeps its name, signature and behaviour.
+  `st_render_aux`, ... listed in `test/symbols.expected`) keeps its name, signature and behaviour.
 
 ## Style
 - At most 120 columns. One statement per line, except for trivial one-line setters/getters.
@@ -21,9 +21,19 @@ Goal: code that is extremely easy to read, with no mess, and output that does no
 - No dead code, no commented-out code, no unused parameters or variables (`-Wall -Wextra` should be quiet).
 
 ## Proving a change safe
+    test/check.sh <ref dir>              # all of the below in one go
     test/coretest.c                      # the ray core against brute force (see its header for the build line)
-    test/run.sh <src dir> <out dir>      # builds the .so from <src dir>/stracer.c, renders 7 scenes
-    test/compare.sh ref <out dir>        # bit-for-bit against the original renders
-All seven scenes must stay identical (only expected exception: changes to which symbols are exported).
-Keep the exact order of floating point operations when moving code into helpers (a + b + c is not a + (b + c)).
+    test/run.sh <src dir> <out dir>      # builds the .so from <src dir>/stracer.c, renders all 36 test scenes
+    test/compare.sh <ref dir> <out dir>  # bit for bit, plus the exported symbol list (test/symbols.expected)
+The scenes: `harness.c` (11: the basic features), `xharness.c` (14: water with fog and lamps, warp, denoisers,
+caustics, the implicit tools) and `mharness.c` (11: materials and the world).  `<ref dir>` holds the renders of the
+last good build (render them with run.sh before a change).
+
+A refactor must leave every scene identical.  Keep the exact order of floating point operations when moving code
+into helpers (a + b + c is not a + (b + c)), and expect GCC to fuse multiply-adds (FMA) differently when code moves
+or is inlined differently: building both sides with `CFLAGS=-ffp-contract=off` separates a real change from that.
 If a refactor cannot be made bit-identical, leave the original expression in place.
+
+A bug fix changes output on purpose.  Make it its own commit, and measure it: render the scenes before and after
+(git stash the fix), and say in the commit which scenes change and by how much.  If no scene shows the bug, extend a
+test scene first so one does.

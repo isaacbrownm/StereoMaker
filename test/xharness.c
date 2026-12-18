@@ -1,4 +1,4 @@
-// xharness.c - extended scenes for paths the 7 basic scenes miss: water + fog + lamps (also warped and in two
+// xharness.c - extended scenes for paths the basic scenes (harness.c) miss: water + fog + lamps (also warped and in two
 // worlds), both denoisers, the caustic probe and dump, and the implicit tools.  Usage: xharness <scene 0..13> <out.bin>
 // harness.c - renders a set of small test scenes through the exported st_* API and writes every buffer to a file,
 // so two builds of the library can be compared bit for bit.  Usage: harness <scene 0..6> <out.bin>
