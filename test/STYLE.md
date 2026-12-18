@@ -24,11 +24,11 @@ Goal: code that is extremely easy to read, with no mess, and output that only ch
     test/check.sh <ref dir>              # all of the below in one go
     test/coretest.c                      # the ray core against brute force (see its header for the build line)
     test/unittest.c                      # single engine functions at edge cases the renders only reach by chance
-    test/run.sh <src dir> <out dir>      # builds the .so from <src dir>/stracer.c, renders all 36 test scenes
+    test/run.sh <src dir> <out dir>      # builds the .so from <src dir>/stracer.c, renders the test scenes
     test/compare.sh <ref dir> <out dir>  # bit for bit, plus the exported symbol list (test/symbols.expected)
-The scenes: `harness.c` (11: the basic features), `xharness.c` (14: water with fog and lamps, warp, denoisers,
-caustics, the implicit tools) and `mharness.c` (11: materials and the world).  `<ref dir>` holds the renders of the
-last good build (render them with run.sh before a change).
+The scenes: the example (`example/lantern_lake.c`), which uses every part of the engine, rendered small at three sizes
+(320 x 180, 480 x 270 with 2 x 2 samples, 640 x 360).  `<ref dir>` holds the renders of the last good build (render
+them with run.sh before a change).
 
 A refactor must leave every scene identical.  Keep the exact order of floating point operations when moving code
 into helpers (a + b + c is not a + (b + c)), and expect GCC to fuse multiply-adds (FMA) differently when code moves

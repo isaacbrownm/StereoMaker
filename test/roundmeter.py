@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""roundmeter.py - how round things LOOK in a stereogram rendered by rharness (or any render with st_set_depthbuf).
+"""roundmeter.py - how round things LOOK in a stereogram rendered with st_set_depthbuf (the example's raw output).
 
 Perceived roundness of a surface patch: the depth-to-width ratio the viewer sees, over the true one.  The brain reads
 a disparity gradient G = grad(s) (separation, picture px per px) as a log-depth slope G * Dh / E per radian, where Dh

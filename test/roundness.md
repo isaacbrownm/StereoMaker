@@ -46,7 +46,12 @@ The gain is limited so that the picture stays easy to fuse:
   Where the budget squeezes such a pair, both are flattened by one factor. Each is placed again from its ideal anchor
   at every trial, so a pair never collapses to nothing.
 
-## Measurements (test/rharness.c, test/roundmeter.py, test/fusesim.py)
+## Measurements (test/roundmeter.py, test/fusesim.py)
+
+The scenes measured here are no longer in the tree: the example (example/lantern_lake.c) is now the engine's one
+scene, and the regression suite renders it. They remain in the history, as of commit f0e9712: the roundness scene
+`test/rharness.c`, the import harness `test/rimport.py`, and the 36 former regression scenes `test/harness.c`,
+`test/mharness.c` and `test/xharness.c` (`git show f0e9712:test/rharness.c > rharness.c`).
 
 The scene has 16 things (spheres, icospheres, boxes, a torus, a box with a sphere on it, and a mountain range) from
 0.5 D to 400 D on a ground that runs to the horizon. The meter compares the rendered separation gradient with the
@@ -100,8 +105,7 @@ st_round is on by default. A scene whose caller never calls st_round gets it, wi
 first render, and it is built again after the camera, the geometry, the implicits, the warp or the water change. A
 caller that calls st_round (on or off) or hands over its own visible world (st_visible_geometry, st_cw_shapes) keeps
 its choice; st_round_auto(0) turns the default off and changes nothing else. A scene with nothing compact to round is
-left as it was set. The regression harnesses call st_round_auto(0), so they pin the renderer as before (-DROUND_DEFAULT
-leaves it on).
+left as it was set. (The former regression harnesses called st_round_auto(0), to pin the renderer as it was before.)
 
 No thing comes out flatter than it would without st_round: a thing's gain is never below what keeps it as round as the
 global map alone shows it. Without any compression (the import, nothing set, W 480), st_round by default takes the
@@ -179,6 +183,19 @@ Checking the lake found one more fault, also on dry ground. A rounded thing sink
 ground, and the ground seen through that gap was lit as in the real world, where it lies inside the thing's shadow,
 so it came out black. The real light is now taken from the thing in front (cw_unbury). On the dry import the
 black ground pixels fall from 10719 to 53 (W 960), and the separations are unchanged.
+
+Building the example found two more faults:
+
+- **A tall thing far in front was painted onto what stands behind it.** cw_unbury took any rounded occluder, however
+  far in front, so the pagoda streaked the mountains behind it and copies of a model showed as ghosts on the ground.
+  The occluder now counts only within UNBURY_NEAR (0.9) of the point's real depth: the gap at a sunk base is a few
+  per cent deep. The 36 former scenes and the lake import are unchanged. On the dry import, 10179 ground pixels lose
+  their ghosts, and the black pixels, separations and rho stay as they were.
+- **Mist over the water was thick under st_round.** The height fog read its height at the visible point, which the
+  global map lifts or lowers, so low mist spread far above the real water. It is now read at the real point
+  (fog_density_rw), and the fog grid is built again when st_round's default builds the visible world. In the
+  example's foreground, the edge contrast is 0.120 with st_round off, and 0.086 before / 0.130 after the fix with
+  it on.
 
 ## The floor
 

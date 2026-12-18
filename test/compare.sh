@@ -2,7 +2,7 @@
 # compare.sh <ref dir> <new dir>: bit-for-bit comparison of every scene, plus the exported symbol list.
 # For scenes that differ, the largest difference and the PSNR of the colour buffer are printed.
 R=$1; N=$2; fail=0
-for f in "$R"/scene*.bin "$R"/xscene*.bin "$R"/mscene*.bin; do
+for f in "$R"/scene*.bin; do
     b=$(basename "$f")
     if [ ! -f "$N/$b" ]; then echo "$b MISSING in $N"; fail=1
     elif cmp -s "$f" "$N/$b"; then echo "$b identical"
@@ -11,8 +11,9 @@ for f in "$R"/scene*.bin "$R"/xscene*.bin "$R"/mscene*.bin; do
         python3 - "$f" "$N/$b" <<'EOF'
 import sys, struct, math
 a = open(sys.argv[1], 'rb').read(); b = open(sys.argv[2], 'rb').read()
-n = 160 * 96 * 3
-fa = struct.unpack('%df' % n, a[:4 * n]); fb = struct.unpack('%df' % n, b[:4 * n])
+w, h = struct.unpack('2f', a[:8])                       # the header: width, height, E, D; then the colour buffer
+n = int(w) * int(h) * 3
+fa = struct.unpack('%df' % n, a[16:16 + 4 * n]); fb = struct.unpack('%df' % n, b[16:16 + 4 * n])
 mx = max(abs(x - y) for x, y in zip(fa, fb)); mse = sum((min(x, 1) - min(y, 1)) ** 2 for x, y in zip(fa, fb)) / n
 nd = sum(1 for x, y in zip(a, b) if x != y)
 print('%s DIFFERS: max |rgb diff| %.3g, PSNR %s dB, %d bytes differ' % (sys.argv[1].split('/')[-1], mx,
