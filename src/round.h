@@ -851,7 +851,8 @@ void st_round_auto(int on) {
 }
 
 // st_round by default, at a render: built again after the camera, the geometry, the implicits, the warp or the water
-// changed.  A scene with no compact thing (nothing for st_round to round) stays as its caller set it.
+// changed.  A scene with no compact thing (nothing for st_round to round) stays as its caller set it, but keeps the
+// visible world when a global depth map needs it (st_warp_cw on a landscape alone).
 static __attribute__((noinline)) void round_auto(void) {
     if (RD_USER || !RD_STALE || NPRIM == 0) return;
     RD_STALE = 0;
@@ -859,7 +860,7 @@ static __attribute__((noinline)) void round_auto(void) {
     round_set(p);
     int any = 0;
     for (int q = 0; q < NRH && !any; q++) any = RHA[q] > 0;
-    if (!any) round_set(0);
+    if (!any && !(CW && WG != 1.0f)) round_set(0);
     else if (FG) st_fog_grid(FG_NC, FG_NY, FG_NS, FG_S0, FG_S1);    // the fog grid was made on the world before
 }
 
