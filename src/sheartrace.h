@@ -233,9 +233,15 @@ typedef struct { st_bnode *n; int nn; st_box *ref; } st_btree;
 
 #define ST_BINS 32
 #define ST_MAXLEAF 8                    // primitives in a leaf: one SIMD block
+// Below this depth only degenerate input remains (centres that coincide): lists are then halved, which ends within
+// another 31 levels.  So no tree is deeper than ST_MAXDEPTH, and a traversal stack of 7 entries a level never overflows.
+#define ST_SAHDEPTH 64
+#define ST_MAXDEPTH (ST_SAHDEPTH + 32)
 #define ST_GRAN 4                       // the SAH counts leaves in blocks of 4
 #define ST_TCOST 0.3f                   // cost of a node visit against a block test
 
+// 64-byte aligned memory (aligned_alloc wants a size that is a multiple of the alignment)
+static void *st_alloc64(size_t size) { return aligned_alloc(64, (size + 63) & ~(size_t)63); }
 static inline void stb_empty(st_box *b) { for (int k = 0; k < 4; k++) { b->lo[k] = 1e30f; b->hi[k] = -1e30f; } }
 static inline void stb_grow(st_box *b, const st_box *c) {
     for (int k = 0; k < 4; k++) {
@@ -283,8 +289,7 @@ static void stb_build_rec(st_btree *T, int ni, int first, int count, int depth, 
     st_box *R = T->ref;
     box.lo[3] = box.hi[3] = 0;
     st_bnode nd = {box, -1, -1, first, count};
-    // BUG(next step): past depth 64 a leaf may get more than ST_MAXLEAF primitives and overflow its block
-    if (count <= 2 || depth > 64) { T->n[ni] = nd; return; }
+    if (count <= 2 || (depth > ST_SAHDEPTH && count <= ST_MAXLEAF)) { T->n[ni] = nd; return; }
 
     // bin the centres along all three axes in one pass
     float sc[3], ext[3];
@@ -308,7 +313,7 @@ static void stb_build_rec(st_btree *T, int ni, int first, int count, int depth, 
     float best = 1e30f;
     int bax = -1, bsplit = -1;
     for (int a = 0; a < 3; a++) {
-        if (ext[a] <= 1e-12f) continue;
+        if (ext[a] <= 1e-12f || depth > ST_SAHDEPTH) continue;
         float la[ST_BINS];
         int lc[ST_BINS], c = 0;
         st_box acc;
@@ -483,9 +488,9 @@ static void st_build_tree(st_tree *t, int n, st_box *ref, const float *prims, co
     int nleaf = 0;
     for (int i = 0; i < B.nn; i++) nleaf += B.n[i].count > 0;
     int maxnodes = nleaf > 1 ? nleaf - 1 : 1;
-    t->nodes = (st_node *)aligned_alloc(64, sizeof(st_node) * (size_t)maxnodes);
-    if (sphere) t->sblk = (st_sblock *)aligned_alloc(64, sizeof(st_sblock) * (size_t)nleaf);
-    else t->tblk = (st_tblock *)aligned_alloc(64, sizeof(st_tblock) * (size_t)nleaf);
+    t->nodes = (st_node *)st_alloc64(sizeof(st_node) * (size_t)maxnodes);
+    if (sphere) t->sblk = (st_sblock *)st_alloc64(sizeof(st_sblock) * (size_t)nleaf);
+    else t->tblk = (st_tblock *)st_alloc64(sizeof(st_tblock) * (size_t)nleaf);
     st_collapser C = {t, &B, prims, flags, prim0, sphere};
     uint8_t all;
     t->root = st_collapse(&C, 0, &all);
@@ -497,7 +502,7 @@ static st_scene *st_build(int ntri, const float *tv, int nsph, const float *sph,
     st_scene *S = (st_scene *)calloc(1, sizeof(st_scene));
     S->flags = (unsigned char *)malloc((size_t)ntri + nsph + 1);
     memcpy(S->flags, flags, (size_t)ntri + nsph);
-    st_box *ref = (st_box *)aligned_alloc(64, sizeof(st_box) * (size_t)(ntri + nsph + 1));
+    st_box *ref = (st_box *)st_alloc64(sizeof(st_box) * (size_t)(ntri + nsph + 1));
     #pragma omp parallel for schedule(static)
     for (int p = 0; p < ntri; p++) {
         const float *t = tv + (size_t)p * 9;
@@ -691,8 +696,7 @@ ST_INLINE int st_trace_tree(const st_scene *S, const st_tree *t, int sphere, con
                             const int mode, st_hit *h) {
     static const float zeros[8];
     if (t->root == ST_EMPTY || !t->has[mode]) return 0;
-    // BUG(next step): nothing bounds the stack (a deep tree can push past its 256 entries)
-    struct { uint32_t ref; float t; } stack[256];
+    struct { uint32_t ref; float t; } stack[7 * ST_MAXDEPTH + 1];
     int sp = 0, found = 0;
     uint32_t ref = t->root;
     st_vray v;
@@ -799,7 +803,7 @@ static int st_current_copy(void) { return ST_COPY; }
 
 static int st_trace(const st_scene *S, const float o[3], const float d[3], float tmin, float tmax, int mode,
                     st_hit *h) {
-    // BUG(next step): h->copy is left unset
+    h->copy = 0;
     const float rd[3] = {st_inv(d[0]), st_inv(d[1]), st_inv(d[2])};
     st_ray r;
     st_ray_set(&r, o, d, rd);
@@ -809,7 +813,9 @@ static int st_trace(const st_scene *S, const float o[3], const float d[3], float
 }
 
 // ------------------------------------------------------------------------------------------------------------- world
-#define ST_MAX_COPIES 40                // copies traced per ray, beyond the first
+// A guard against a degenerate slab (one reaching Z = 0, where the copy coordinate runs off to infinity): no real ray
+// crosses this many copies.  Within it every copy a ray crosses is traced.
+#define ST_MAX_COPIES 100000
 
 // Every copy the ray crosses, nearest first.  The copy coordinate c = X / (a Z) is monotonic along the ray where Z > 0,
 // so the copies come in order of their number.
@@ -833,16 +839,11 @@ ST_INLINE int st_world_mode(const st_scene *S, const float o[3], const float d[3
     // the copy coordinates it passes, widened by the scene's reach CE either side
     const float A = S->a, CE = S->cext;
     float za = o[2] + d[2] * t0, zb = o[2] + d[2] * t1;
-    // BUG(next step): an end on the apex line Z = 0 makes c = 0 / 0, and the stretch of copies is lost
     float ca = (o[0] + d[0] * t0) / (A * za), cb = (o[0] + d[0] * t1) / (A * zb);
     int up = ca <= cb;
     float cmin = up ? ca : cb, cmax = up ? cb : ca;
+    if (!(cmax - cmin + 2 * CE < ST_MAX_COPIES)) return 0;      // (also catches a NaN)
     int nlo = (int)floorf(cmin - CE), nhi = (int)ceilf(cmax + CE);
-    // BUG(next step): only the ST_MAX_COPIES + 1 copies nearest the ray's start are traced
-    if (nhi - nlo > ST_MAX_COPIES) {
-        if (up) nhi = nlo + ST_MAX_COPIES;
-        else nlo = nhi - ST_MAX_COPIES;
-    }
 
     // Each copy in turn, until one starts beyond the nearest hit: its stretch of the ray (t at copy coordinate c is
     // (c al - o.x) / (d.x - c ga)), widened a little so that rounding cannot open a gap between neighbours, then the
@@ -853,8 +854,11 @@ ST_INLINE int st_world_mode(const st_scene *S, const float o[3], const float d[3
         int n = up ? nlo + k : nhi - k;
         float clo = fmaxf(cmin, n - CE), chi = fminf(cmax, n + CE);
         if (clo > chi) continue;
+        // On a ray whose line meets the apex line X = Z = 0, c is the same everywhere and the formula is 0 / 0: such a
+        // ray (or one close to it, where rounding makes the formula unreliable) lies whole in every copy it reaches.
         float lo = t0, hi = t1, dl = d[0] - clo * ga, dh = d[0] - chi * ga;
-        if (fabsf(dl) >= 1e-12f && fabsf(dh) >= 1e-12f) {
+        float eps = 1e-5f * (fabsf(d[0]) + fabsf(ga) * (fabsf(clo) + fabsf(chi)));
+        if (cmax - cmin > 1e-5f * (1 + fabsf(cmin)) && fabsf(dl) > eps && fabsf(dh) > eps) {
             float ta = (clo * al - o[0]) / dl, tb = (chi * al - o[0]) / dh;
             lo = fmaxf(t0, fminf(ta, tb));
             hi = fminf(t1, fmaxf(ta, tb));

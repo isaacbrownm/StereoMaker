@@ -21,6 +21,7 @@ Goal: code that is extremely easy to read, with no mess, and output that does no
 - No dead code, no commented-out code, no unused parameters or variables (`-Wall -Wextra` should be quiet).
 
 ## Proving a change safe
+    test/coretest.c                      # the ray core against brute force (see its header for the build line)
     test/run.sh <src dir> <out dir>      # builds the .so from <src dir>/stracer.c, renders 7 scenes
     test/compare.sh ref <out dir>        # bit-for-bit against the original renders
 All seven scenes must stay identical (only expected exception: changes to which symbols are exported).
