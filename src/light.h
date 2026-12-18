@@ -270,6 +270,15 @@ static inline int lamp_rays(float est, float emax, int n, int ns_l) {
     return f >= 1 ? ns_l : 1 + (int)(f * (ns_l - 1));
 }
 
+// the highlight follows the brightest lamp sampled so far (lo: its light here, vis: how much of it is unshadowed)
+static void note_lamp(Highlight *hl, float *best, const LCand *c, V3 lo, float vis) {
+    if (!hl || lum(lo) <= *best) return;
+    const float *L = light_at(c->li);
+    *best = lum(lo);
+    hl->lamp_pos = c->Lc;
+    hl->lamp_light = mul(light_col(L), light_atten(L, c->dist) * vis);
+}
+
 // every candidate sampled, added to *acc in order.  hl: records the brightest
 static void lamps_all(V3 *acc, const LitPt *s, const LCand *C, int n, int ns_l, Rng *rng, Highlight *hl) {
     float emax = 0, best = 0;
@@ -278,12 +287,7 @@ static void lamps_all(V3 *acc, const LitPt *s, const LCand *C, int n, int ns_l, 
         float vis;
         V3 lo = light_one(s, &C[i], lamp_rays(C[i].est, emax, n, ns_l), rng, &vis);
         *acc = add(*acc, lo);
-        if (hl && lum(lo) > best) {
-            const float *L = light_at(C[i].li);
-            best = lum(lo);
-            hl->lamp_pos = C[i].Lc;
-            hl->lamp_light = mul(light_col(L), light_atten(L, C[i].dist) * vis);
-        }
+        note_lamp(hl, &best, &C[i], lo, vis);
     }
 }
 
@@ -309,16 +313,18 @@ static int pick_weak(const LCand *C, int n, int lb, float tot, float u, int *i, 
 }
 
 // a budget of lb shadow-ray sets: the strong candidates for sure, the rest by importance in stratified picks, each
-// weighted by 1 / the probability of its pick.  Added to *acc in order
-static void lamps_budget(V3 *acc, const LitPt *s, const LCand *C, int n, int lb, int ns_l, Rng *rng) {
-    // BUG(next step): this path never fills the Highlight, so sphere-light highlights are lost (spec_fix, glitter)
-    float tot = 0;
+// weighted by 1 / the probability of its pick.  Added to *acc in order.  hl: records the brightest sampled
+static void lamps_budget(V3 *acc, const LitPt *s, const LCand *C, int n, int lb, int ns_l, Rng *rng, Highlight *hl) {
+    float tot = 0, best = 0;
     for (int i = 0; i < n; i++) tot += C[i].est;
     float rest = 0;
     int ndet = 0;
     for (int i = 0; i < n; i++) {
         if (cand_sure(&C[i], lb, tot)) {
-            *acc = add(*acc, light_one(s, &C[i], ns_l, rng, 0));
+            float vis;
+            V3 lo = light_one(s, &C[i], ns_l, rng, &vis);
+            *acc = add(*acc, lo);
+            note_lamp(hl, &best, &C[i], lo, vis);
             ndet++;
         } else {
             rest += C[i].est;
@@ -333,7 +339,10 @@ static void lamps_budget(V3 *acc, const LitPt *s, const LCand *C, int n, int lb,
             float u = (p + off) / picks * rest;
             int sel = pick_weak(C, n, lb, tot, u, &i, &cum);
             if (sel < 0 || C[sel].est <= 0) continue;
-            *acc = add(*acc, mul(light_one(s, &C[sel], ns_l, rng, 0), rest / (C[sel].est * picks)));
+            float vis;
+            V3 lo = light_one(s, &C[sel], ns_l, rng, &vis);
+            *acc = add(*acc, mul(lo, rest / (C[sel].est * picks)));
+            note_lamp(hl, &best, &C[sel], lo, vis);
         }
     }
 }
@@ -358,7 +367,7 @@ static V3 direct_light(const MatS *m, V3 P, V3 N, V3 Ng, V3 Ngw, V3 Vv, V3 Vw, i
         int n = light_cands(P, N, Ng, m->transl, C);
         int lb = lbudget >= 0 ? lbudget : LBUDGET;
         if (n <= lb || lb <= 0) lamps_all(&acc, &s, C, n, ns_l, rng, hl);
-        else lamps_budget(&acc, &s, C, n, lb, ns_l, rng);
+        else lamps_budget(&acc, &s, C, n, lb, ns_l, rng, hl);
     }
     return acc;
 }

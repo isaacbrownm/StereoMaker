@@ -1,6 +1,7 @@
 // harness.c - renders a set of small test scenes through the exported st_* API and writes every buffer to a file,
-// so two builds of the library can be compared bit for bit.  Usage: harness <scene 0..7> <out.bin>
+// so two builds of the library can be compared bit for bit.  Usage: harness <scene 0..10> <out.bin>
 // Scene 7 is scene 4 with the geometry sent again after the implicit surfaces: it must render the same.
+// Scenes 8-10: forty sphere lights (the light grid, light budgets), an emitter, a mirror, under warp or optics.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,7 +79,7 @@ int main(int argc, char **argv) {
     float sph[12] = {0, 10, 300, 30, 45, 20, 240, 20, 20, 25, 180, 12};
     int smat[3] = {1, 3, 4}, sobj[3] = {1, 3, 4};
     PFL[NT] = 1; PFL[NT + 1] = 1; PFL[NT + 2] = 1;
-    if (scene == 2) PFL[NT + 1] = 3;                                  // the glass sphere refracts
+    if (scene == 2 || scene == 9) PFL[NT + 1] = 3;                                  // the glass sphere refracts
     if (scene == 4) PFL[NT + 2] = 1 | 64;                             // the small sphere bounds an implicit fractal
     int nodes = st_geometry(NT, TRI, TNM, TMAT, TOBJ, 3, sph, smat, sobj, PFL, TUV);
 
@@ -100,6 +101,13 @@ int main(int argc, char **argv) {
     }
     if (scene == 1) { m2[39] = 0.7f; m2[40] = 0.2f; }                   // the box is a rippled mirror
     if (scene == 5) { m1[47] = 0.4f; }                                 // sheer fabric (open share)
+    if (scene >= 8) {
+        m2[6] = 3; m2[39] = 0.8f;                                      // the box: a mirror
+        m4[6] = 2; m4[11] = 3; m4[12] = 2; m4[13] = 1;                 // the small sphere: an emitter
+        m3[6] = 1; m3[3] = 0; m3[4] = 0; m3[8] = 0.003f; m3[9] = 0.001f; m3[10] = 0.0005f; m3[45] = 0.05f; m3[42] = 300;
+        m1[42] = 400; m1[43] = 0.6f; m1[44] = 4; m1[46] = 0.2f;
+    }
+    if (scene == 10) { m0[6] = 3; }
     st_materials(5, mat);
 
     unsigned char tex[16 * 16 * 4];
@@ -174,6 +182,22 @@ int main(int argc, char **argv) {
         st_set_tint(5, tint);
     }
     if (scene == 6) { st_set_optics(1, 1); st_aa(2); }
+    if (scene >= 8) {                                                  // many lights: the light grid, budgets
+        float l[40 * 8];
+        for (int i = 0; i < 40; i++) {
+            float *L = l + i * 8;
+            L[0] = -80 + 4.0f * i; L[1] = -20 + (i % 7) * 6; L[2] = 150 + (i % 11) * 20; L[3] = 2 + (i % 3);
+            L[4] = 8 + i % 5; L[5] = 6; L[6] = 4 + i % 4; L[7] = 120 + 10 * (i % 6);
+        }
+        l[0] = 20; l[1] = 20; l[2] = 180; l[3] = 2;                    // a lamp inside the emitter sphere
+        st_lights(40, l);
+        void st_light_budget(int); void st_light_budget2(int, int, int);
+        st_light_budget(scene == 9 ? 0 : 3);
+        if (scene == 9) st_light_budget2(1, 2, 0);
+        st_gi(2, 6.0f);
+    }
+    if (scene == 8) st_warp(0.7f, 0);
+    if (scene == 9) st_set_optics(1, 1);
 
     float *rgb = calloc(W * H * 3, 4), *sep = calloc(W * H, 4), *aux = calloc(W * H * 9, 4); long st[4];
     st_render_aux(0, H, 2, 2, rgb, sep, aux, st);
