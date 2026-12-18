@@ -426,8 +426,11 @@ static void env_low_res(int w, int h) {
             wsum[q] += wy;
         }
     }
-    for (int q = 0; q < ENV_LW * ENV_LH; q++) for (int c = 0; c < 3; c++) {
-        ENV_LR[q * 3 + c] = wsum[q] > 0 ? (float)(acc[q * 3 + c] / wsum[q]) : 0;
+    for (int q = 0; q < ENV_LW * ENV_LH; q++) {
+        // a panorama smaller than the map leaves cells with no pixel of their own: they take the one at their middle
+        int x = (int)(((q % ENV_LW) + 0.5f) * w / ENV_LW), y = (int)(((q / ENV_LW) + 0.5f) * h / ENV_LH);
+        V3 c = rgbe_px(ENVPX + ((size_t)y * w + x) * 4);
+        for (int k = 0; k < 3; k++) ENV_LR[q * 3 + k] = wsum[q] > 0 ? (float)(acc[q * 3 + k] / wsum[q]) : (&c.x)[k];
     }
 }
 
