@@ -79,7 +79,7 @@ static struct {
     MSph *sph;
     int nsph, csph;
     MImp imp[64];
-    int nimp;
+    int nimp, imp_full;                     // imp_full: curved shapes left out (said once)
     float prog[512 * IMPN];
     int nprog;
     MLamp lamp[64];
@@ -108,6 +108,7 @@ static void say(const char *kind, const char *fmt, ...) {
     vsnprintf(line + n, sizeof line - n, fmt, ap);
     va_end(ap);
     size_t k = strlen(line);
+    for (size_t i = 0; i < k; i++) if ((unsigned char)line[i] < 32 || line[i] == 127) line[i] = '?';  // junk input
     if (SC.nrep + k + 2 > SC.crep) {
         SC.crep = (SC.nrep + k + 2) * 2;
         SC.rep = realloc(SC.rep, SC.crep);
@@ -319,7 +320,9 @@ static int prog_node(int op, int ca, int cb, const float *q, int nq) {
 static void shape_implicit(int first, float rb, V3 ext, float scale, const float *R, V3 base, int mat, int thing,
                            float kstep, V3 colA, V3 colB) {
     if (SC.nimp >= 64) {
-        say("skipped", "\"%s\": more than 64 curved shapes (torus, rock, fractal) in one scene", SC.th[thing].name);
+        if (!SC.imp_full++)
+            say("skipped", "\"%s\" (line %d) and every curved shape after it: a scene holds at most 64 (torus, rock, "
+                "fractal)", SC.th[thing].name, SC.th[thing].line);
         return;
     }
     // its lowest point: the extent of the turned box along y
@@ -1030,7 +1033,8 @@ static int scene_build(void) {
     }
     st_implicits(SC.nimp, rows, np, prog, simp);
 
-    // what it is made of
+    // what it is made of (a scene with nothing in it still gets one, so the engine is never left without)
+    if (!SC.nmat) scene_material("stone", 0, V(0, 0, 0), 0, 0);
     st_textures_clear();
     for (int i = 0; i < SC.nimg; i++) st_texture_add(SC.imgw[i], SC.imgh[i], SC.img[i]);
     float *M = malloc(sizeof(float) * MS * (SC.nmat + 1));

@@ -118,6 +118,13 @@ static void scene_check(const Image *im) {
                                      "dim the lamps", 100.0 * bright / n);
     if (dark > (long)(n / 3)) say("warning", "%.0f%% of the picture is nearly black, where the eyes have nothing to "
                                   "fuse: raise exposure, add lamps, or choose a brighter mood", 100.0 * dark / n);
+    int shown = SC.ground || SC.water || SC.nterr;
+    for (const Thing *t = SC.th; t < SC.th + SC.nth; t++) shown |= t->fit >= 0 && (t->t0 < t->t1 || t->s0 < t->s1);
+    if (!shown) {
+        say("warning", "the scene has nothing to see, so the picture is only sky: add a ground, mountains, water or "
+            "a thing");
+        return;
+    }
     // thing by thing (object o + 1 is thing o; object 0 the land)
     int nobj = SC.nth + 1;
     Fuse *f = malloc(sizeof(Fuse) * (nobj + 1));
@@ -137,7 +144,8 @@ static void scene_check(const Image *im) {
         const Thing *t = &SC.th[i];
         const Fuse *q = &f[i + 2];
         if (t->fit < 0 || t->outside) continue;
-        if (t->kind == K_LAMP && t->s0 == t->s1) continue;
+        if (t->t0 == t->t1 && t->s0 == t->s1) continue;    // no shape: a bare lamp, or a model that did not load
+        if (q->px == 0 && t->kind == K_LAMP) continue;   // a lamp out of view still lights the scene
         if (q->px == 0) {
             say("warning", "\"%s\" (line %d) is not seen: it is hidden behind something nearer, out of the frame, "
                 "or too small", t->name, t->line);
@@ -145,7 +153,10 @@ static void scene_check(const Image *im) {
         }
         float share = 100.0f * q->px / all, ok = q->tex ? 100.0f * q->right / q->tex : 0;
         float textured = 100.0f * q->tex / q->px;
-        if (q->tex < 20 || textured < 25)
+        if (q->px < 150)
+            say("warning", "\"%s\" (line %d) is tiny in the picture (%ld pixels): too small for its depth to show; "
+                "make it larger or bring it nearer", t->name, t->line, q->px);
+        else if (q->tex < 20 || textured < 25)
             say("warning", "\"%s\" (line %d) shows almost no texture (%.0f%% of its %.1f%% of the picture): the eyes "
                 "can only fuse its outline; give it a patterned material or more light", t->name, t->line, textured,
                 share);

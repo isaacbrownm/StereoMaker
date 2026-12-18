@@ -24,6 +24,8 @@ typedef struct {
     int line, n;
     char *key[MAX_ARGS], *val[MAX_ARGS];      // key 0: a plain value
     int used[MAX_ARGS];
+    const char *asked[48];                    // the keys its reader looked for: what a misspelt key is matched to
+    int nasked;
 } Line;
 
 // the edit distance between two short words (for "did you mean")
@@ -66,6 +68,9 @@ static void line_error(const Line *L, const char *fmt, ...) {
 
 // the value of key k (0 if absent); marks it read
 static const char *arg(Line *L, const char *k) {
+    int seen = 0;
+    for (int i = 0; i < L->nasked && !seen; i++) seen = !strcmp(L->asked[i], k);
+    if (!seen && L->nasked < (int)(sizeof L->asked / sizeof L->asked[0])) L->asked[L->nasked++] = k;
     for (int i = 0; i < L->n; i++) if (L->key[i] && !strcmp(L->key[i], k)) {
         L->used[i] = 1;
         return L->val[i];
@@ -457,10 +462,17 @@ static int scene_parse(char *text) {
         int before = SC.nwarn;
         read_line(&L, word);
         for (int i = 0; i < L.n; i++) if (!L.used[i]) {
-            if (L.key[i]) line_error(&L, "%s does not take %s= (left out)", word, L.key[i]);
+            const char *near = L.key[i] ? nearest_word(L.key[i], L.asked, L.nasked, sizeof L.asked[0]) : "";
+            if (L.key[i]) line_error(&L, "%s does not take %s= (left out)%s%s%s", word, L.key[i],
+                                     *near ? " (did you mean " : "", near, *near ? "=?)" : "");
             else line_error(&L, "%s does not take the value '%s' (left out)", word, L.val[i]);
         }
         nerr += SC.nwarn > before;
+        if (nerr == 40 && next && *next) {
+            say("error", "the rest (after line %d) is left out: too many lines could not be read (is it a scene "
+                "file?)", lineno);
+            break;
+        }
     }
     return nerr;
 }
@@ -484,7 +496,8 @@ int st_scene_render(const char *path, const char *out, int w, int h, int quality
         fprintf(stderr, "cannot open the scene file %s\n", path);
         return 1;
     }
-    scene_parse(text);
+    if (memchr(text, 0, (size_t)n)) say("error", "%s is not a text file, so nothing in it was read", path);
+    else scene_parse(text);
     free(text);
     if (w > 0) SC.w = w;
     if (h > 0) SC.h = h;
