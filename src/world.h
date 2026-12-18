@@ -18,8 +18,6 @@ static int VIS_FIRST;               // per thread: the next trace_rad starts in 
 static float *KH;                   // per primitive: the scale about the eye of a shape-preserving thing (0: none)
 static int NKH;
 
-// the primitives' bounds, for the BVH build (st_geometry)
-static float *PB_MN, *PB_MX, *PB_C;
 
 // sheer and phantom surfaces (see SHEER, PHANTOM)
 static __thread int SHEER_HIT;      // 1 while the eye's own ray is traced: a sheer surface is met as a surface

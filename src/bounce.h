@@ -1,322 +1,643 @@
-// bounce.h - bounce light (the path tracer) and shade().  Part of stracer.c (a unity build): included in order, never on its own.
+// bounce.h - rays that bounce: reflections, refraction, bounce light (the path tracer) and shade().  Part of stracer.c
+// (a unity build): included in order, never on its own.
 // BOUNCE LIGHT: a path tracer.  From a shaded point, rays bounce through the scene (diffuse and glossy, through glass,
 // off the water); at every vertex the sun and every sphere light (with their copies) are sampled with shadow rays, and
 // a ray that escapes picks up the sky.  Glowing surfaces that are only the shell of a sphere light (lantern glass, a
 // flame) are left out where a bounce ray meets them, because their light already arrives through that light; any other
 // glowing surface (an imported Ke emitter, say) lights the scene through the paths.  Every random number comes from the
 // sample's own generator, so a point and its copies get identical light.
+
+// HIGHLIGHT RECORD: what the depth-0 shade() of a surface knew about its highlights (its material and Highlight), so
+// that every sample can re-aim them at its own eye (spec_fix, render.h; water.h keeps it across the water's samples).
+// REC_RO < 0: nothing recorded (glass, mirrors and emitters).
+static float REC_RO, REC_F0, REC_ME;            // roughness, specular F0, metalness
+static V3 REC_AL, REC_SV, REC_LP, REC_LI;        // albedo; Highlight: sun visibility, lamp position, lamp light
+#pragma omp threadprivate(REC_RO, REC_F0, REC_ME, REC_AL, REC_SV, REC_LP, REC_LI)
+
+// DENOISER AUX: what the last depth-0 shade() saw: the bounce light it added, the reflectance that light was divided
+// by, and the normal
+static V3 AUX_IND, AUX_ALB, AUX_N;
+#pragma omp threadprivate(AUX_IND, AUX_ALB, AUX_N)
+
+static int SKIP_EMIT_T;                          // the next traced ray ignores emitters (set by rough glossy rays)
+#pragma omp threadprivate(SKIP_EMIT_T)
+
+// ------------------------------------------------------------------------------------------------------------------
+// small helpers
+
+// c, scaled down to a luminance of at most cap
+static inline V3 clamp_lum(V3 c, float cap) {
+    float l = lum(c);
+    return l > cap ? mul(c, cap / l) : c;
+}
+
+static inline V3 min1(V3 c) { return V(minf(1, c.x), minf(1, c.y), minf(1, c.z)); }
+
+// the diffuse reflectance: what the specular reflection Fv leaves, of the dielectric part
+static inline V3 mat_kd(const MatS *m, V3 Fv) { return mul(vm(m->alb, sub(V(1, 1, 1), Fv)), 1 - m->metal); }
+
+// direction I refracted at normal n (facing I): eta the index ratio, ci = -dot(I, n), k >= 0 (no total reflection)
+static inline V3 refract_dir(V3 I, V3 n, float eta, float ci, float k) {
+    return nrm(add(mul(I, eta), mul(n, eta * ci - sqrtf(k))));
+}
+
+// a half vector drawn from the GGX distribution of roughness a around N (t, b: N's basis)
+static inline V3 ggx_half(V3 N, V3 t, V3 b, float a, float u, float v) {
+    float ct = sqrtf((1 - u) / (1 + (a * a - 1) * u)), st = sqrtf(maxf(0, 1 - ct * ct)), ph = 2 * PI * v;
+    return add(circle_pt(t, b, st, ph), mul(N, ct));
+}
+
+// a hash key for the grid cell (x, y, z)
+static inline uint32_t cell_key(int x, int y, int z) {
+    return (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u;
+}
+
+// WORLD-LOCKED CELLS: the key of the cell of the canonical world that holds Pc (P: where it is shaded), k ray
+// footprints wide, rounded up to a power of two so that neighbouring rays agree.  Dice keyed to it are the same in
+// every copy and for both eyes, fixed to the thing like a texture.
+static inline uint32_t world_cell(V3 Pc, V3 P, float k) {
+    float cs = exp2f(ceilf(log2f(maxf(k * foot_px(P), 1e-3f))));
+    return cell_key((int)floorf(Pc.x / cs), (int)floorf(Pc.y / cs), (int)floorf(Pc.z / cs));
+}
+
+// what shows through a mirror where it does not reflect: its body, lit by the sky
+static inline V3 mirror_under(const Mir *mr) { return vm(mr->body, sky_irr(V(0, -1, 0))); }
+
+// turn the normals toward the viewer (a surface seen from behind), and keep N off grazing angles
+static void face_viewer(V3 *N, V3 *Ng, V3 *Ngw, V3 Vv, V3 Vw) {
+    if (dot(*Ng, Vv) < 0) {
+        *Ng = mul(*Ng, -1);
+        *N = mul(*N, -1);
+    }
+    if (dot(*Ngw, Vw) < 0) *Ngw = mul(*Ngw, -1);
+    if (dot(*N, Vv) < 0.02f) *N = nrm(add(*N, mul(Vv, 0.02f - dot(*N, Vv))));
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// glass
+
+// a ray meeting a glass surface: whether it enters, its direction I and the normal on its side n (real), the index
+// ratio, the cosine of incidence, k (< 0: total internal reflection) and the Fresnel reflectance
+typedef struct { int entering; V3 I, n; float eta, ci, k, F; } GlassHit;
+
+// the index of the colour band being traced (see DISPERSION)
+static inline float band_ior(const MatS *m) { return IOR_SPLIT && m->disp > 0 ? m->ior + IOR_SHIFT : m->ior; }
+
+static GlassHit glass_meet(V3 I, V3 N, V3 Ng, float ior) {
+    GlassHit s;
+    s.entering = dot(I, Ng) < 0;
+    s.I = I;
+    s.n = s.entering ? N : mul(N, -1);
+    s.eta = s.entering ? 1.0f / ior : ior;
+    s.ci = -dot(I, s.n);
+    s.k = 1 - s.eta * s.eta * (1 - s.ci * s.ci);
+    float f0 = (1 - ior) / (1 + ior);
+    f0 *= f0;
+    s.F = s.k < 0 ? 1 : f0 + (1 - f0) * powf(1 - s.ci, 5);
+    return s;
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// ray footprints (see RAY FOOTPRINTS, world.h)
+
+// the bundle arriving at a point: its width and its spread per unit of distance
+typedef struct { float w, sp; } Foot;
+
+// a point seen in a mirror or through a lens: its ray carries a footprint
+static inline int via_optics(int depth) { return depth > 0 && FOOT_SEC; }
+
+// seen directly, a point's bundle is one picture pixel, spreading as the eye's rays do; seen through optics, it is the
+// bundle the ray brought
+static inline Foot foot_here(V3 P, int depth) {
+    Foot f;
+    f.w = via_optics(depth) ? FOOT_W : px_world(P);
+    f.sp = via_optics(depth) ? CUR_SP : 1.0f / D;
+    return f;
+}
+
+// give the next traced ray (trace_rad) a footprint: width w where it leaves, spread sp
+static inline void foot_launch(float w, float sp) {
+    NEXT_ON = 1;
+    NEXT_F0 = w;
+    NEXT_SP = sp;
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// light arriving along a ray
+
+// WORLD-LOCKED DICE: what a mirror or a lens shows is lit with few samples, so it is grainy, and two eyes looking at
+// one point of it through different pixels would roll different dice: grain that belongs to one eye.  The dice are
+// keyed to the cell of the canonical world the ray lands in (a cell the size of its footprint), so both eyes see the
+// same grain, fixed to the reflected thing like a texture.
+static inline void world_dice(Rng *wl, const Geo *g, V3 P, int depth) {
+    wl->s = hash32(world_cell(g->Pc, P, 4) ^ (uint32_t)(g->prim * 2654435761u) ^ (uint32_t)depth * 0x9e3779b9u);
+}
+
+// what a ray from o along d shows where it hits (h), shaded at lower quality.  vf: o, d are in the visible world;
+// fon: the ray carries the footprint f0 (width at o), sp (spread)
+static V3 shade_hit(V3 o, V3 d, Hit h, int vf, int fon, float f0, float sp, int depth, Rng *rng) {
+    V3 P = add(o, mul(d, h.t));
+    V3 Vin = vf ? (kh_of(h.prim) > 0 ? mul(d, -1) : cw_dir_real(P, mul(d, -1))) : w2r(P, mul(d, -1));
+    if (vf) P = model_point(h.prim, &h.u, &h.v, h.copy, P);        // lit as the modelled point it shows
+    Geo g;
+    hit_geo(h.prim, h.u, h.v, h.copy, P, &g);
+    if (SKIP_EMIT_T && (int)MAT[g.mat * MS + MAT_TYPE] == MT_EMIT) return V(0, 0, 0);
+    int keep = SKIP_EMIT_T;
+    SKIP_EMIT_T = 0;
+    float kf = FOOT_W, ks = CUR_SP;
+    int kon = FOOT_SEC;
+    Rng wl;
+    if (fon) {
+        FOOT_W = f0 + sp * h.t;
+        CUR_SP = sp;
+        FOOT_SEC = 1;
+        if (WL_DICE) {
+            world_dice(&wl, &g, P, depth);
+            rng = &wl;
+        }
+    }
+    V3 r = shade(&g, Vin, depth, rng);
+    FOOT_W = kf;
+    CUR_SP = ks;
+    FOOT_SEC = kon;
+    SKIP_EMIT_T = keep;
+    return r;
+}
+
+// the start o is below the water's surface
+static inline int under_water(V3 o) { return WATER && o.y > WY + 0.5f; }
+
+// how far along d the ray from o meets the water's surface (1e30: never)
+static inline float water_t(V3 o, V3 d) { return WATER && d.y > 1e-6f ? (WY - o.y) / d.y : 1e30f; }
+
+// light arriving at o from direction d (warped): the closest hit, shaded at lower quality, or the sky.
+// *tout (if not null): the distance to the hit (1e30: none)
+static V3 trace_rad(V3 o, V3 d, int depth, Rng *rng, float *tout) {
+    int vf = VIS_FIRST && CW && SCNV;          // CW: o, d are in the visible world (a reflection the eyes follow)
+    VIS_FIRST = 0;
+    int fon = FOOT_ON && NEXT_ON;
+    float f0 = NEXT_F0, sp = NEXT_SP;
+    NEXT_ON = 0;
+    if (tout) *tout = 1e30f;
+    if (under_water(o)) return mul(slot3(WP, WAT_BODY), lum(sky_irr(V(0, -1, 0))) * 0.5f);
+    float tmax = minf(1e9f, water_t(o, d));
+    Hit h;
+    if (vf ? eye_trace(o, d, 0, tmax, ST_CLOSEST, &h) : world_trace(o, d, 0, tmax, ST_CLOSEST, &h)) {
+        if (tout) *tout = h.t;
+        return shade_hit(o, d, h, vf, fon, f0, sp, depth, rng);
+    }
+    V3 dr = vf ? cw_dir_real(o, d) : w2r(o, d);
+    if (fon && fabsf(sp) * D > 2.5f) return sky_dirx(dr, depth <= 2, 0, 1);    // a minified sky: its clouds' mean
+    return sky_dir(dr, depth <= 2);         // includes the water's mirror of the sky for rays heading down
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// bounce light: the path tracer
+
+// a glowing surface near a sphere light (within 8 radii of its nearest copy) is that light's shell
 static int emitter_backed(V3 P) {
-    int nl_, all_; const int *ids = lights_near(P, &nl_, &all_);
-    for (int q = 0; q < nl_; q++) {
-        int li = all_ ? q : ids[q];
-        const float *L = LT + li * 8;
-        float lz = L[2], k = roundf((P.x - L[0]) / (A * lz));
-        V3 Lc = V(L[0] + k * A * lz, L[1], L[2]);
-        if (real_len(P, Lc) < 8 * L[3]) return 1;
+    int nl, all;
+    const int *ids = lights_near(P, &nl, &all);
+    for (int q = 0; q < nl; q++) {
+        const float *L = light_at(all ? q : ids[q]);
+        V3 Lc = light_copy(L, roundf((P.x - L[0]) / (A * L[2])));
+        if (real_len(P, Lc) < 8 * L[LIGHT_RADIUS]) return 1;
     }
     return 0;
 }
+
 // sample a bounce direction from a surface's reflection: the diffuse lobe (cosine) or, with spec_ok, the GGX lobe,
 // picked by their expected weights.  Returns the weight f cos / pdf (0: the ray goes below the surface).
 static V3 bsdf_sample(const MatS *m, V3 N, V3 Ng, V3 Vv, int spec_ok, float u1, float u2, float u3, V3 *L) {
     float nv = maxf(dot(N, Vv), 1e-3f);
-    V3 F0 = mix3(V(m->f0, m->f0, m->f0), m->alb, m->metal);
+    V3 F0 = mat_F0(m);
     V3 Fv = F_sch(F0, nv);
-    V3 kd = mul(vm(m->alb, sub(V(1, 1, 1), Fv)), 1 - m->metal);
+    V3 kd = mat_kd(m, Fv);
     float wd = lum(kd), ws = spec_ok ? lum(Fv) : 0;
     if (wd + ws <= 1e-6f) return V(0, 0, 0);
-    float ps = ws / (wd + ws);
+    float ps = ws / (wd + ws);                          // the chance of the glossy lobe (0.1 .. 0.9 if both can be)
     if (ps > 0 && ps < 1) ps = clampf(ps, 0.1f, 0.9f);
-    V3 t, b; basis(N, &t, &b);
-    if (u3 >= ps) {                                   // diffuse
+    V3 t, b;
+    basis(N, &t, &b);
+    if (u3 >= ps) {
         float r = sqrtf(u1), ph = 2 * PI * u2;
-        *L = add(add(mul(t, r * cosf(ph)), mul(b, r * sinf(ph))), mul(N, sqrtf(maxf(0, 1 - u1))));
+        *L = add(circle_pt(t, b, r, ph), mul(N, sqrtf(maxf(0, 1 - u1))));
         if (dot(*L, Ng) <= 0) return V(0, 0, 0);
         return mul(kd, 1.0f / (1 - ps));
     }
-    float a = maxf(m->rough * m->rough, 0.001f);       // glossy: a half vector from the GGX distribution
-    float ct = sqrtf((1 - u1) / (1 + (a * a - 1) * u1)), st_ = sqrtf(maxf(0, 1 - ct * ct)), ph = 2 * PI * u2;
-    V3 Hh = add(add(mul(t, st_ * cosf(ph)), mul(b, st_ * sinf(ph))), mul(N, ct));
+    float a = maxf(m->rough * m->rough, 0.001f);
+    V3 Hh = ggx_half(N, t, b, a, u1, u2);
     *L = refl(mul(Vv, -1), Hh);
     float nl = dot(N, *L), vh = dot(Vv, Hh), nh = dot(N, Hh);
     if (nl <= 0 || dot(*L, Ng) <= 0 || vh <= 0 || nh <= 0) return V(0, 0, 0);
     V3 F = F_sch(F0, vh);
     return mul(F, G_sm(nv, nl, a) * vh / (nv * nh) / ps);    // f cos / pdf for a half vector drawn from D cos
 }
-// light arriving at o from direction d (warped, as traced), carried by a path of up to maxb bounces
+
+// a path being traced: where its next ray starts and goes, the light it has gathered, its throughput, and the glass
+// it is inside (with that glass's absorption)
+typedef struct { V3 o, d, Ls, thr, absorb; int inside; } Path;
+
+// the path meets the water at distance tw: a mirror, with light from below
+static void path_water(Path *p, float tw) {
+    V3 Pw = add(p->o, mul(p->d, tw));
+    float F = clampf((WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - p->d.y, 5)) * WP[WAT_REFL], 0, 1);
+    p->Ls = add(p->Ls, vm(p->thr, mul(slot3(WP, WAT_BODY), (1 - F) * 0.6f)));
+    p->thr = vm(p->thr, mul(slot3(WP, WAT_TINT), F));
+    p->o = add(Pw, V(0, -eps_at(Pw), 0));
+    p->d = V(p->d.x, -p->d.y, p->d.z);
+}
+
+// the path meets glass at P: it reflects or refracts, picked by Fresnel
+static void path_glass(Path *p, const MatS *m, V3 P, V3 N, V3 Ng, V3 Vv, float e, Rng *rng) {
+    GlassHit s = glass_meet(mul(Vv, -1), N, Ng, band_ior(m));
+    V3 nw = n2w(P, s.n);
+    if (rnd(rng) < s.F) {
+        p->d = r2w(P, refl(s.I, s.n));
+        p->o = add(P, mul(nw, e));
+    } else {
+        p->d = r2w(P, refract_dir(s.I, s.n, s.eta, s.ci, s.k));
+        p->o = add(P, mul(nw, -e));
+        p->inside = s.entering;
+        p->absorb = m->absorb;
+    }
+}
+
+// the path meets a mirror surface at P: like the water
+static void path_mirror(Path *p, int mat, V3 P, V3 N, V3 Ngw, V3 Vv, float e) {
+    Mir mr = mirror_of(mat, P.y);
+    float F = mirror_F(&mr, Vv, N);
+    p->Ls = add(p->Ls, vm(p->thr, mul(mirror_under(&mr), 1 - F)));
+    p->thr = vm(p->thr, mul(mr.tint, F));
+    p->o = add(P, mul(Ngw, e));
+    p->d = r2w(P, refl(mul(Vv, -1), N));
+    p->inside = 0;
+}
+
+// Russian roulette: end the path with a chance that grows as its throughput falls (0: ended)
+static int roulette(Path *p, Rng *rng) {
+    float q = clampf(maxf(p->thr.x, maxf(p->thr.y, p->thr.z)), 0.05f, 0.95f);
+    if (rnd(rng) > q) return 0;
+    p->thr = mul(p->thr, 1.0f / q);
+    return 1;
+}
+
+// light arriving at o from direction d (warped, as traced), carried by a path of up to maxb bounces.  Water, mirrors
+// and glass do not use up a bounce (up to 8 of them)
 static V3 gi_path(V3 o, V3 d, int maxb, Rng *rng) {
-    V3 Ls = V(0, 0, 0), thr = V(1, 1, 1), absorb = V(0, 0, 0);
-    int inside = 0;
+    Path p = { o, d, V(0, 0, 0), V(1, 1, 1), V(0, 0, 0), 0 };
     for (int b = 0; b < maxb; b++) {
-        float tw = 1e30f;
-        if (WATER) {
-            if (o.y > WY + 0.5f) break;                                   // under the water: nothing comes back
-            if (d.y > 1e-6f) tw = (WY - o.y) / d.y;
-        }
+        if (under_water(p.o)) break;                                    // nothing comes back from under the water
+        float tw = water_t(p.o, p.d);
         Hit h;
-        if (!world_trace(o, d, 0, minf(AO_RANGE, minf(1e9f, tw)), ST_CLOSEST, &h)) {      // ao_range: farther counts as open sky
-            if (tw < 1e29f && tw <= AO_RANGE) {                                             // the water: a mirror, with light from below
-                V3 Pw = add(o, mul(d, tw));
-                float F = clampf((WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - d.y, 5)) * WP[WAT_REFL], 0, 1);
-                Ls = add(Ls, vm(thr, mul(slot3(WP, WAT_BODY), (1 - F) * 0.6f)));
-                thr = vm(thr, mul(slot3(WP, WAT_TINT), F));
-                o = add(Pw, V(0, -eps_at(Pw), 0)); d = V(d.x, -d.y, d.z);
-                maxb += (b < 8);                                          // a mirror does not use up a bounce
+        if (!world_trace(p.o, p.d, 0, minf(AO_RANGE, minf(1e9f, tw)), ST_CLOSEST, &h)) {
+            if (tw < 1e29f && tw <= AO_RANGE) {
+                path_water(&p, tw);
+                maxb += (b < 8);
                 continue;
             }
-            Ls = add(Ls, vm(thr, sky_dirx(w2r(o, d), 0, 0, 1)));          // the sky (the sun is sampled at each vertex)
+            p.Ls = add(p.Ls, vm(p.thr, sky_dirx(w2r(p.o, p.d), 0, 0, 1)));  // the sky (or farther than AO_RANGE)
             break;
         }
-        V3 P = add(o, mul(d, h.t));
-        if (inside) { float tl = WARP ? real_len(o, P) : h.t; thr = vm(thr, V(expf(-absorb.x * tl), expf(-absorb.y * tl), expf(-absorb.z * tl))); }
-        Geo g; hit_geo(h.prim, h.u, h.v, h.copy, P, &g);
-        V3 Vw = mul(d, -1), Vv = w2r(P, Vw);
-        MatS m; V3 Nw; mat_eval(g.mat, &g, &m, &Nw, Vw);
-        if (m.type == MT_EMIT) { if (!emitter_backed(P)) Ls = add(Ls, vm(thr, m.emis)); break; }
-        V3 N, Ng; real_normals(&g, Nw, &N, &Ng);
-        V3 Ngw = g.Ng; float e = eps_at(P);
-        if (m.type == MT_GLASS) {                                                // glass: reflect or refract, by Fresnel
-            V3 dr = mul(Vv, -1);
-            int entering = dot(dr, Ng) < 0;
-            V3 n = entering ? N : mul(N, -1);
-            if (IOR_SPLIT && m.disp > 0) m.ior += IOR_SHIFT;
-        float eta = entering ? 1.0f / m.ior : m.ior;
-            float ci = -dot(dr, n), k = 1 - eta * eta * (1 - ci * ci);
-            float f0 = (1 - m.ior) / (1 + m.ior); f0 *= f0;
-            float F = k < 0 ? 1 : f0 + (1 - f0) * powf(1 - ci, 5);
-            V3 nw = n2w(P, n);
-            if (rnd(rng) < F) { d = r2w(P, refl(dr, n)); o = add(P, mul(nw, e)); }
-            else {
-                d = r2w(P, nrm(add(mul(dr, eta), mul(n, eta * ci - sqrtf(k))))); o = add(P, mul(nw, -e));
-                inside = entering; absorb = m.absorb;
-            }
-            maxb += (b < 8);                                              // glass does not use up a bounce
-            continue;
+
+        V3 P = add(p.o, mul(p.d, h.t));
+        if (p.inside) p.thr = vm(p.thr, beer(p.absorb, WARP ? real_len(p.o, P) : h.t));
+        Geo g;
+        hit_geo(h.prim, h.u, h.v, h.copy, P, &g);
+        V3 Vw = mul(p.d, -1), Vv = w2r(P, Vw);
+        MatS m;
+        V3 Nw;
+        mat_eval(g.mat, &g, &m, &Nw, Vw);
+        if (m.type == MT_EMIT) {
+            if (!emitter_backed(P)) p.Ls = add(p.Ls, vm(p.thr, m.emis));
+            break;
         }
-        if (dot(Ng, Vv) < 0) { Ng = mul(Ng, -1); N = mul(N, -1); }
-        if (dot(Ngw, Vw) < 0) Ngw = mul(Ngw, -1);
-        if (dot(N, Vv) < 0.02f) N = nrm(add(N, mul(Vv, 0.02f - dot(N, Vv))));
-        if (m.type == MT_MIRROR) {                                                // a mirror surface: like the water
-            Mir mr = mirror_of(g.mat, P.y); float F = mirror_F(&mr, Vv, N);
-            Ls = add(Ls, vm(thr, mul(vm(mr.body, sky_irr(V(0, -1, 0))), 1 - F)));
-            thr = vm(thr, mul(mr.tint, F));
-            o = add(P, mul(Ngw, e)); d = r2w(P, refl(mul(Vv, -1), N)); inside = 0;
+        V3 N, Ng;
+        real_normals(&g, Nw, &N, &Ng);
+        V3 Ngw = g.Ng;
+        float e = eps_at(P);
+        if (m.type == MT_GLASS) {
+            path_glass(&p, &m, P, N, Ng, Vv, e, rng);
             maxb += (b < 8);
             continue;
         }
-        Ls = add(Ls, vm(thr, add(direct_b(&m, P, N, Ng, Ngw, Vv, Vw, 1, 1, GI_LBUDGET, rng), m.emis)));
-        if (b == maxb - 1) break;
-        if (b >= 1) {                                                     // Russian roulette
-            float q = clampf(maxf(thr.x, maxf(thr.y, thr.z)), 0.05f, 0.95f);
-            if (rnd(rng) > q) break;
-            thr = mul(thr, 1.0f / q);
+        face_viewer(&N, &Ng, &Ngw, Vv, Vw);
+        if (m.type == MT_MIRROR) {
+            path_mirror(&p, g.mat, P, N, Ngw, Vv, e);
+            maxb += (b < 8);
+            continue;
         }
-        V3 L; V3 wgt = bsdf_sample(&m, N, Ng, Vv, 1, rnd(rng), rnd(rng), rnd(rng), &L);
+
+        // a surface: its direct light (the sun and lamps are sampled here), then the next bounce
+        p.Ls = add(p.Ls, vm(p.thr, add(direct_light(&m, P, N, Ng, Ngw, Vv, Vw, 1, 1, GI_LBUDGET, 0, rng), m.emis)));
+        if (b == maxb - 1) break;
+        if (b >= 1 && !roulette(&p, rng)) break;
+        V3 L;
+        V3 wgt = bsdf_sample(&m, N, Ng, Vv, 1, rnd(rng), rnd(rng), rnd(rng), &L);
         if (lum(wgt) <= 0) break;
-        thr = vm(thr, wgt);
-        o = add(P, mul(Ngw, e)); d = r2w(P, L); inside = 0;
+        p.thr = vm(p.thr, wgt);
+        p.o = add(P, mul(Ngw, e));
+        p.d = r2w(P, L);
+        p.inside = 0;
     }
-    float l = lum(Ls);
-    if (l > GI_CLAMP) Ls = mul(Ls, GI_CLAMP / l);                     // the rare stray bright path
-    return Ls;
+    return clamp_lum(p.Ls, GI_CLAMP);                                  // the rare stray bright path
 }
-// what the last depth-0 shade() saw, for the denoiser: bounce light it added, the reflectance it was divided by, normal
-// v27 BINOCULAR MATERIALS.  They only make sense with optics on (each repeat seen from its own eye):
+
+// ------------------------------------------------------------------------------------------------------------------
+// binocular materials.  They only make sense with optics on (each repeat seen from its own eye).
+
 // THIN FILM (soap film, oil on water, mother-of-pearl, beetle shell): the reflected colour is the interference of the
 // film's two faces, sin^2(pi * 2 n d cos(theta_t) / lambda) per wavelength.  It turns with the angle of view, so the
 // two eyes see the same point in slightly different hues: the binocular colour lustre of a real pearl.
 static V3 thinfilm(float cosv, float d_nm) {
-    const float nf = 1.33f; float st2 = (1 - cosv * cosv) / (nf * nf), ct = sqrtf(maxf(0, 1 - st2)), opd = 2 * nf * d_nm * ct;
+    const float nf = 1.33f;
+    float st2 = (1 - cosv * cosv) / (nf * nf), ct = sqrtf(maxf(0, 1 - st2)), opd = 2 * nf * d_nm * ct;
     float r = sinf(PI * opd / 650.0f), g = sinf(PI * opd / 532.0f), b = sinf(PI * opd / 450.0f);
     return V(r * r, g * g, b * b);
 }
+
+// a thin film over a surface colours what it reflects
+static void film_tint(MatS *m, V3 N, V3 Vv) {
+    V3 tf = add(V(0.12f, 0.12f, 0.12f), mul(thinfilm(maxf(dot(N, Vv), 0), m->film), 1.5f));
+    if (m->metal > 0.5f) {
+        m->alb = min1(vm(m->alb, tf));
+    } else {
+        m->metal = 0.6f;
+        m->alb = mix3(m->alb, min1(tf), 0.6f);
+    }
+}
+
 // GLITTER (metal flake, mica, frost, sequins, wet sand): the surface carries small mirror flakes, each tilted its own
 // way (a die rolled on the flake's cell of the canonical thing, so every repeat has the same flakes).  A flake flashes
 // when it throws the light at the eye; the next repeat's eye stands elsewhere, so other flakes flash for it.  Fused,
 // the glints belong to one eye each: sparkle, as on the real thing (two eyes never see the same glints).
-static V3 glitter(const Geo *g, const MatS *m, V3 N, V3 Vv, V3 sunvis, V3 lp, V3 li) {
+static V3 glitter(const Geo *g, const MatS *m, V3 N, V3 Vv, const Highlight *hl) {
     float fs = m->glit_px * DET_K * (D + maxf(g->P.z, 0)) / D;           // a flake, in engine units
     V3 q = mul(g->Pc, 1.0f / fs);
-    int cx = (int)floorf(q.x), cy = (int)floorf(q.y), cz = (int)floorf(q.z);
-    uint32_t h = hash32((uint32_t)cx * 73856093u ^ (uint32_t)cy * 19349663u ^ (uint32_t)cz * 83492791u ^ 0x51ed27u);
-    float u0 = (h & 0xffff) / 65536.0f; if (u0 > m->glit) return V(0, 0, 0);                 // this cell holds no flake
+    uint32_t h = hash32(cell_key((int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z)) ^ 0x51ed27u);
+    float u0 = (h & 0xffff) / 65536.0f;
+    if (u0 > m->glit) return V(0, 0, 0);                                 // this cell holds no flake
     uint32_t h2 = hash32(h + 1), h3 = hash32(h + 2);
     float u1 = (h2 & 0xffff) / 65536.0f, u2 = (h2 >> 16) / 65536.0f;
-    V3 t, b; basis(N, &t, &b);
-    float tilt = 0.45f * sqrtf(u1), ph = 2 * PI * u2;                    // flakes lie within about 25 degrees of the surface
-    V3 nf = nrm(add(N, add(mul(t, tanf(tilt) * cosf(ph)), mul(b, tanf(tilt) * sinf(ph)))));
+    V3 t, b;
+    basis(N, &t, &b);
+    float tilt = 0.45f * sqrtf(u1), ph = 2 * PI * u2;                    // within about 25 degrees of the surface
+    V3 nf = nrm(add(N, circle_pt(t, b, tanf(tilt), ph)));
     if (dot(nf, Vv) <= 0) return V(0, 0, 0);
     V3 tint = mix3(V(1, 1, 1), m->alb, 0.5f + 0.5f * m->metal);
-    if (m->film > 0) tint = vm(tint, add(V(0.15f, 0.15f, 0.15f), mul(thinfilm(dot(nf, Vv), m->film * (0.7f + 0.6f * ((h3 & 0xff) / 255.0f))), 1.7f)));
+    if (m->film > 0) {                                                    // each flake's film has its own thickness
+        float d_nm = m->film * (0.7f + 0.6f * ((h3 & 0xff) / 255.0f));
+        tint = vm(tint, add(V(0.15f, 0.15f, 0.15f), mul(thinfilm(dot(nf, Vv), d_nm), 1.7f)));
+    }
     V3 out = V(0, 0, 0);
-    if (lum(sunvis) > 1e-4f && lum(SUN_C) > 0) out = add(out, vm(vm(SUN_C, sunvis), spec_only_f(nf, Vv, SUN_D, m->glit_ro)));
-    if (lum(li) > 1e-6f) out = add(out, vm(li, spec_only_f(nf, Vv, nrm(sub(lp, g->P)), m->glit_ro)));
-    out = vm(out, tint);
-    float l = lum(out), cap = 12.0f; if (l > cap) out = mul(out, cap / l);
-    return out;
+    if (lum(hl->sunvis) > 1e-4f && lum(SUN_C) > 0) {
+        out = add(out, vm(vm(SUN_C, hl->sunvis), spec_only_f(nf, Vv, SUN_D, m->glit_ro)));
+    }
+    if (lum(hl->lamp_light) > 1e-6f) {
+        out = add(out, vm(hl->lamp_light, spec_only_f(nf, Vv, nrm(sub(hl->lamp_pos, g->P)), m->glit_ro)));
+    }
+    return clamp_lum(vm(out, tint), 12.0f);
 }
-static V3 AUX_IND, AUX_ALB, AUX_N;
-#pragma omp threadprivate(AUX_IND, AUX_ALB, AUX_N)
 
+// ------------------------------------------------------------------------------------------------------------------
+// shade(), glass: a Fresnel split into a reflected and a refracted ray, absorbed inside
 
-// full shading of a point (depth 0 = seen directly; deeper = seen in a reflection / through glass / as bounce light)
-// Vv: the real direction toward the viewer (see DEPTH COMPRESSION)
+// the reflectance per colour: Fresnel, or with a thin film its interference colours
+static V3 glass_Fc(const MatS *m, const GlassHit *s) {
+    if (m->film > 0 && s->k >= 0) {
+        V3 tf = thinfilm(s->ci, m->film);
+        return min1(add(mul(tf, 4 * s->F), V(0.02f, 0.02f, 0.02f)));
+    }
+    return V(s->F, s->F, s->F);
+}
+
+// DISPERSION: red, green and blue each take their own path through the glass (index - d/2, index, + d/2), and so does
+// each eye: the colours of a prism or a cut stone lie at their own depths.  Adds each band's light to *out.
+static void glass_dispersed(V3 *out, const MatS *m, const GlassHit *s, V3 P, V3 Pt, V3 Fc, Foot ft, int depth,
+                            Rng *rng) {
+    IOR_SPLIT = 1;
+    for (int ch = 0; ch < 3; ch++) {
+        IOR_SHIFT = (ch - 1) * 0.5f * m->disp;
+        float ior = m->ior + IOR_SHIFT, et = s->entering ? 1.0f / ior : ior, kk = 1 - et * et * (1 - s->ci * s->ci);
+        if (kk < 0) continue;
+        V3 tdw = r2w(P, nrm(add(mul(s->I, et), mul(s->n, et * s->ci - sqrtf(kk)))));    // refract_dir, written out
+        foot_launch(ft.w, ft.sp);
+        Rng r3 = *rng;                                       // every band rolls the same dice
+        float tt;
+        V3 tc = trace_rad(Pt, tdw, depth + 1, &r3, &tt);
+        // BUG(next step): Beer absorption uses the warped tt here; the single-ray path converts it with real_len first
+        if (s->entering && tt < 1e29f) tc = vm(tc, beer(m->absorb, tt));
+        if (ch == 0) out->x += tc.x * (1 - Fc.x);
+        else if (ch == 1) out->y += tc.y * (1 - Fc.y);
+        else out->z += tc.z * (1 - Fc.z);
+    }
+    IOR_SHIFT = 0;
+    IOR_SPLIT = 0;
+}
+
+// the sun's glint on the glass, added to *out (Pr: the reflected ray's origin, for its shadow ray)
+static void add_sun_glint(V3 *out, V3 P, V3 Pr, V3 n, V3 Vv, float F) {
+    float nl = dot(n, SUN_D);
+    if (nl > 0 && lum(SUN_C) > 0) {
+        V3 Hh = nrm(add(Vv, SUN_D));
+        float a2 = 0.0004f;
+        float spec = D_ggx(maxf(dot(n, Hh), 0), a2) * 0.25f * F;
+        if (lum(shadow(Pr, r2w(P, SUN_D), 1e9f)) > 0) {
+            *out = add(*out, mul(SUN_C, minf(spec * nl, 40.0f) * dapple_at(P)));
+        }
+    }
+}
+
+// BIT-EXACT OUTPUT: GCC fuses multiply-adds (FMA) according to how the code around them is laid out and inlined, so
+// moving arithmetic into helpers can change the last bits of a render.  So this stage stays out of line (inlined into
+// shade() it compiles differently), its refracted ray stays inline (a helper around real_len changes how GCC inlines
+// real_len everywhere), and only one of its refraction branches calls refract_dir.
+__attribute__((noinline)) static V3 shade_glass(const Geo *g, const MatS *m, V3 N, V3 Ng, V3 Vv, int depth, Rng *rng) {
+    V3 P = g->P;
+    GlassHit s = glass_meet(mul(Vv, -1), N, Ng, band_ior(m));
+    if (depth > 7) return sky_irr(s.n);
+    float e = eps_at(P);
+    V3 nw = n2w(P, s.n);
+    V3 Pr = add(P, mul(nw, e)), Pt = add(P, mul(nw, -e));
+
+    // the footprints: the face's curvature, as the ray meets it, focuses the reflected and the refracted bundle
+    Foot f = foot_here(P, depth);
+    float kap = (s.entering ? 1.0f : -1.0f) * g->curv, fh = f.w / maxf(s.ci, 0.2f);
+    Foot fr = { f.w, f.sp + 2 * kap * fh };
+    Foot ft = { f.w, f.sp * s.eta - kap * fh * (1 - s.eta) };
+
+    foot_launch(fr.w, fr.sp);
+    V3 rc = trace_rad(Pr, r2w(P, refl(s.I, s.n)), depth + 1, rng, 0);
+    V3 Fc = glass_Fc(m, &s);
+    V3 out = vm(rc, Fc);
+    if (s.k >= 0 && m->disp > 0 && !IOR_SPLIT && depth == 0) {
+        glass_dispersed(&out, m, &s, P, Pt, Fc, ft, depth, rng);
+    } else if (s.k >= 0) {
+        // the refracted ray, absorbed on its way through when entering
+        V3 tdw = r2w(P, refract_dir(s.I, s.n, s.eta, s.ci, s.k));
+        foot_launch(ft.w, ft.sp);
+        float tt;
+        V3 tc = trace_rad(Pt, tdw, depth + 1, rng, &tt);
+        if (WARP && tt < 1e29f) tt = real_len(Pt, add(Pt, mul(tdw, tt)));
+        if (s.entering && tt < 1e29f) tc = vm(tc, beer(m->absorb, tt));
+        out = add(out, vm(tc, sub(V(1, 1, 1), Fc)));
+    }
+    add_sun_glint(&out, P, Pr, s.n, Vv, s.F);
+    return add(out, m->emis);
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// shade(), the other surfaces
+
+// a mirror surface met by a secondary ray: a plain mirror over its body colour.  ksgn: -1 seen from behind
+static V3 shade_mirror_mat(const Geo *g, const MatS *m, V3 N, V3 Ngw, V3 Vv, float ksgn, int depth, Rng *rng) {
+    V3 P = g->P;
+    Mir mr = mirror_of(g->mat, P.y);
+    V3 under = mirror_under(&mr);
+    if (depth > 7) return under;
+    float F = mirror_F(&mr, Vv, N);
+    Foot f = foot_here(P, depth);
+    foot_launch(f.w, f.sp + 2 * ksgn * g->curv * f.w);
+    V3 L = trace_rad(add(P, mul(Ngw, eps_at(P))), r2w(P, refl(mul(Vv, -1), N)), depth + 1, rng, 0);
+    return add(add(mul(vm(L, mr.tint), F), mul(under, 1 - F)), m->emis);
+}
+
+// keep what a depth-0 surface knew about its highlights for spec_fix
+static void rec_highlight(const MatS *m, const Highlight *hl) {
+    REC_RO = m->rough;
+    REC_F0 = m->f0;
+    REC_ME = m->metal;
+    REC_AL = m->alb;
+    REC_SV = hl->sunvis;
+    REC_LP = hl->lamp_pos;
+    REC_LI = hl->lamp_light;
+}
+
+// how many sky / bounce-light paths a surface gets (0: the sky's light alone)
+static inline int bounce_rays(int depth) {
+    // seen in a mirror or through a lens: quiet sky light, no one-sample bounce (its grain would differ per eye)
+    if (via_optics(depth) && WL_DICE) return 0;
+    return depth == 0 ? NS_AO : (depth <= 3 ? 1 : 0);
+}
+
+// full shading of a point (depth 0 = seen directly; deeper = seen in a reflection / through glass / as bounce light).
+// Vv: the real direction toward the viewer (see DEPTH COMPRESSION).
+// An opaque surface's stages stay inline here: split into functions, they compile to differently rounded arithmetic
+// (see BIT-EXACT OUTPUT at shade_glass).
 static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng) {
     V3 P = g->P, Vw = r2w(P, Vv);
-    MatS m; V3 Nw; mat_eval(g->mat, g, &m, &Nw, Vw);
-    V3 N, Ng; real_normals(g, Nw, &N, &Ng);
+    MatS m;
+    V3 Nw;
+    mat_eval(g->mat, g, &m, &Nw, Vw);
+    V3 N, Ng;
+    real_normals(g, Nw, &N, &Ng);
     V3 Ngw = g->Ng;
-    if (depth == 0) { AUX_IND = V(0, 0, 0); AUX_ALB = V(0, 0, 0); AUX_N = Ng; REC_RO = -1; }
+    if (depth == 0) {
+        AUX_IND = V(0, 0, 0);
+        AUX_ALB = V(0, 0, 0);
+        AUX_N = Ng;
+        REC_RO = -1;
+    }
     if (m.type == MT_EMIT) return m.emis;
+    if (m.type == MT_GLASS) return shade_glass(g, &m, N, Ng, Vv, depth, rng);
     float ksgn = dot(Ng, Vv) < 0 ? -1.0f : 1.0f;            // seen from behind, a convex face is a concave mirror
-    if (dot(Ng, Vv) < 0 && m.type != MT_GLASS) { Ng = mul(Ng, -1); N = mul(N, -1); }
-    if (dot(Ngw, Vw) < 0 && m.type != MT_GLASS) Ngw = mul(Ngw, -1);
-    if (dot(N, Vv) < 0.02f && m.type != MT_GLASS) N = nrm(add(N, mul(Vv, 0.02f - dot(N, Vv))));
+    face_viewer(&N, &Ng, &Ngw, Vv, Vw);
     float e = eps_at(P);
-    if (m.type == MT_GLASS) {        // glass: Fresnel split, refraction, absorption inside
-        V3 I = mul(Vv, -1);
-        int entering = dot(I, Ng) < 0;
-        V3 n = entering ? N : mul(N, -1);
-        if (IOR_SPLIT && m.disp > 0) m.ior += IOR_SHIFT;
-        float eta = entering ? 1.0f / m.ior : m.ior;
-        float ci = -dot(I, n), k = 1 - eta * eta * (1 - ci * ci);
-        float f0 = (1 - m.ior) / (1 + m.ior); f0 *= f0;
-        float F = f0 + (1 - f0) * powf(1 - ci, 5);
-        V3 out = V(0, 0, 0);
-        if (depth > 7) return sky_irr(n);
-        V3 nw = n2w(P, n);
-        V3 Pr = add(P, mul(nw, e)), Pt = add(P, mul(nw, -e));
-        V3 rd = refl(I, n);
-        if (k < 0) F = 1;
-        int sec = depth > 0 && FOOT_SEC;
-        float wi = sec ? FOOT_W : (D + maxf(P.z, 0)) / D, spi = sec ? CUR_SP : 1.0f / D;
-        float kap = (entering ? 1.0f : -1.0f) * g->curv, fh = wi / maxf(ci, 0.2f);       // curvature as the ray meets it
-        float sp_r = spi + 2 * kap * fh, sp_t = spi * eta - kap * fh * (1 - eta);
-        NEXT_ON = 1; NEXT_F0 = wi; NEXT_SP = sp_r;
-        V3 rc = trace_rad(Pr, r2w(P, rd), depth + 1, rng, 0);
-        V3 Fc = V(F, F, F);
-        if (m.film > 0 && k >= 0) { V3 tf = thinfilm(ci, m.film); Fc = V(minf(1, 4 * F * tf.x + 0.02f), minf(1, 4 * F * tf.y + 0.02f), minf(1, 4 * F * tf.z + 0.02f)); }
-        out = vm(rc, Fc);
-        if (k >= 0 && m.disp > 0 && !IOR_SPLIT && depth == 0) {
-            // DISPERSION: red, green and blue each take their own path through the glass (index - d/2, index, + d/2),
-            // and so does each eye: the colours of a prism or a cut stone lie at their own depths.
-            IOR_SPLIT = 1;
-            for (int ch = 0; ch < 3; ch++) {
-                IOR_SHIFT = (ch - 1) * 0.5f * m.disp;
-                float ior = m.ior + IOR_SHIFT, et = entering ? 1.0f / ior : ior, kk = 1 - et * et * (1 - ci * ci);
-                if (kk < 0) continue;
-                V3 td = nrm(add(mul(I, et), mul(n, et * ci - sqrtf(kk)))), tdw = r2w(P, td);
-                NEXT_ON = 1; NEXT_F0 = wi; NEXT_SP = sp_t;
-                Rng r3 = *rng; float tt; V3 tc = trace_rad(Pt, tdw, depth + 1, &r3, &tt);
-                if (entering && tt < 1e29f) tc = vm(tc, V(expf(-m.absorb.x * tt), expf(-m.absorb.y * tt), expf(-m.absorb.z * tt)));
-                if (ch == 0) out.x += tc.x * (1 - Fc.x); else if (ch == 1) out.y += tc.y * (1 - Fc.y); else out.z += tc.z * (1 - Fc.z);
-            }
-            IOR_SHIFT = 0; IOR_SPLIT = 0;
-        } else if (k >= 0) {
-            V3 td = nrm(add(mul(I, eta), mul(n, eta * ci - sqrtf(k)))), tdw = r2w(P, td);
-            NEXT_ON = 1; NEXT_F0 = wi; NEXT_SP = sp_t;
-            float tt; V3 tc = trace_rad(Pt, tdw, depth + 1, rng, &tt);
-            if (WARP && tt < 1e29f) tt = real_len(Pt, add(Pt, mul(tdw, tt)));
-            if (entering && tt < 1e29f) tc = vm(tc, V(expf(-m.absorb.x * tt), expf(-m.absorb.y * tt), expf(-m.absorb.z * tt)));
-            out = add(out, vm(tc, sub(V(1, 1, 1), Fc)));
-        }
-        // the sun's glint on the glass
-        float nl = dot(n, SUN_D);
-        if (nl > 0 && lum(SUN_C) > 0) {
-            V3 Hh = nrm(add(Vv, SUN_D)); float a2 = 0.0004f;
-            float spec = D_ggx(maxf(dot(n, Hh), 0), a2) * 0.25f * F;
-            if (lum(shadow(Pr, r2w(P, SUN_D), 1e9f)) > 0) out = add(out, mul(SUN_C, minf(spec * nl, 40.0f) * dapple_at(P)));
-        }
-        return add(out, m.emis);
-    }
-    if (m.type == MT_MIRROR) {        // a mirror surface met by a secondary ray: a plain mirror over its body colour
-        Mir mr = mirror_of(g->mat, P.y);
-        V3 under = vm(mr.body, sky_irr(V(0, -1, 0)));
-        if (depth > 7) return under;
-        float F = mirror_F(&mr, Vv, N);
-        { int sec = depth > 0 && FOOT_SEC; NEXT_ON = 1; NEXT_F0 = sec ? FOOT_W : (D + maxf(P.z, 0)) / D; NEXT_SP = (sec ? CUR_SP : 1.0f / D) + 2 * ksgn * g->curv * NEXT_F0; }
-        V3 L = trace_rad(add(P, mul(Ngw, e)), r2w(P, refl(mul(Vv, -1), N)), depth + 1, rng, 0);
-        return add(add(mul(vm(L, mr.tint), F), mul(under, 1 - F)), m.emis);
-    }
-    if (m.film > 0) {         // a thin film over the surface colours what it reflects
-        V3 tf = add(V(0.12f, 0.12f, 0.12f), mul(thinfilm(maxf(dot(N, Vv), 0), m.film), 1.5f));
-        if (m.metal > 0.5f) m.alb = V(minf(1, m.alb.x * tf.x), minf(1, m.alb.y * tf.y), minf(1, m.alb.z * tf.z));
-        else { m.metal = 0.6f; m.alb = mix3(m.alb, V(minf(1, tf.x), minf(1, tf.y), minf(1, tf.z)), 0.6f); }
-    }
+    if (m.type == MT_MIRROR) return shade_mirror_mat(g, &m, N, Ngw, Vv, ksgn, depth, rng);
+    if (m.film > 0) film_tint(&m, N, Vv);
+
+    // direct light, and glitter (which needs to know where the highlights come from)
     int ns_sun = depth == 0 ? NS_SUN : (depth == 1 ? 3 : 1);
     int ns_l = depth == 0 ? NS_LIGHT : 1;
-    if (depth == 0) { REC_SPEC = 1; REC_RO = m.rough; REC_F0 = m.f0; REC_ME = m.metal; REC_AL = m.alb; REC_SV = V(0, 0, 0); REC_LI = V(0, 0, 0); REC_LP = V(0, 0, 0); }
-    V3 col = depth == 0 ? direct(&m, P, N, Ng, Ngw, Vv, Vw, ns_sun, ns_l, rng)
-                        : direct_b(&m, P, N, Ng, Ngw, Vv, Vw, ns_sun, ns_l, SEC_LBUDGET, rng);
-    if (m.glit > 0 && depth == 0) col = add(col, glitter(g, &m, N, Vv, REC_SV, REC_LP, REC_LI));
-    REC_SPEC = 0;
-    // sky light and bounce light: path traced.  Where the glossy reflection below traces the shiny lobe itself, the
-    // paths take only the diffuse lobe; on rougher surfaces they take both.
+    Highlight hl = { V(0, 0, 0), V(0, 0, 0), V(0, 0, 0) };
+    V3 col = depth == 0 ? direct_light(&m, P, N, Ng, Ngw, Vv, Vw, ns_sun, ns_l, -1, &hl, rng)
+                        : direct_light(&m, P, N, Ng, Ngw, Vv, Vw, ns_sun, ns_l, SEC_LBUDGET, 0, rng);
+    if (m.glit > 0 && depth == 0) col = add(col, glitter(g, &m, N, Vv, &hl));
+    if (depth == 0) rec_highlight(&m, &hl);
+
+    // light focused by glass and mirrors
     V3 Po = add(P, mul(Ngw, e));
     V3 kd = mul(m.alb, 1 - m.metal);
-    if (NPH > 0 && m.metal < 0.99f) col = add(col, vm(mul(kd, 1.0f / PI), caustic_E(P, Ng)));      // light focused by glass and mirrors
+    if (NPH > 0 && m.metal < 0.99f) col = add(col, vm(mul(kd, 1.0f / PI), caustic_E(P, Ng)));
+
+    // sky light and bounce light, path traced.  Where the glossy reflection below traces the shiny lobe itself, the
+    // paths take only the diffuse lobe; on rougher surfaces they take both.  With no paths: the sky's light alone.
     int gloss_traced = m.rough < 0.35f && depth < 3;
-    int ngi = depth == 0 ? NS_AO : (depth <= 3 ? 1 : 0);
-    if (depth > 0 && FOOT_SEC && WL_DICE) ngi = 0;        // seen in a mirror or through a lens: quiet sky light, no one-sample bounce (its grain would differ per eye)
+    int ngi = bounce_rays(depth);
     int maxb = depth == 0 ? GI_BOUNCES : 1;
     V3 gi = V(0, 0, 0), galb = V(0, 0, 0);
     if (ngi > 0) {
         float o1 = rnd(rng), o2 = rnd(rng);
         for (int i = 0; i < ngi; i++) {
-            float u, v; r2(i, o1, o2, &u, &v);
-            V3 L; V3 wgt = bsdf_sample(&m, N, Ng, Vv, !gloss_traced, u, v, (i + rnd(rng)) / ngi, &L);
+            float u, v;
+            r2(i, o1, o2, &u, &v);
+            V3 L;
+            V3 wgt = bsdf_sample(&m, N, Ng, Vv, !gloss_traced, u, v, (i + rnd(rng)) / ngi, &L);
             if (lum(wgt) <= 0) continue;
             gi = add(gi, vm(wgt, gi_path(Po, r2w(P, L), maxb, rng)));
         }
         gi = mul(gi, 1.0f / ngi);
-        float nv = maxf(dot(N, Vv), 1e-3f);
-        V3 F0g = mix3(V(m.f0, m.f0, m.f0), m.alb, m.metal), Fv = F_sch(F0g, nv);
-        galb = add(mul(vm(m.alb, sub(V(1, 1, 1), Fv)), 1 - m.metal), gloss_traced ? V(0, 0, 0) : Fv);
+        V3 Fv = F_sch(mat_F0(&m), maxf(dot(N, Vv), 1e-3f));
+        galb = add(mat_kd(&m, Fv), gloss_traced ? V(0, 0, 0) : Fv);
     } else {
         gi = vm(kd, mul(sky_irr(N), 0.75f));
     }
     col = add(col, gi);
-    if (depth == 0) { AUX_IND = gi; AUX_ALB = galb; AUX_N = N; }
-    // glossy / mirror reflection of the surroundings
+    if (depth == 0) {
+        AUX_IND = gi;
+        AUX_ALB = galb;
+        AUX_N = N;
+    }
+
+    // the glossy reflection of the surroundings: traced through the GGX lobe or, deep in a chain of reflections, the
+    // sky alone in the mirror direction
     float fspec = m.f0 + (1 - m.f0) * powf(1 - maxf(dot(N, Vv), 0), 5);
-    V3 F0 = mix3(V(m.f0, m.f0, m.f0), m.alb, m.metal);
+    V3 F0 = mat_F0(&m);
     if (gloss_traced) {
+        // A mirror each eye looks into for itself (eyed).  Polished (rough <= 0.05): a true mirror, one ray.  Rougher:
+        // the lobe's dice belong to the surface (a cell of the canonical world), not to the pixel, so both eyes meet
+        // the same micro-surface and its grain fuses as a finish lying on the metal instead of fighting between eyes.
         int ng = depth == 0 ? NS_GLOSS : 1;
-        V3 acc = V(0, 0, 0); V3 t, b; basis(N, &t, &b);
-        float a = maxf(m.rough * m.rough, 0.001f); float o1 = rnd(rng), o2 = rnd(rng);
-        // v27: a mirror each eye looks into for itself.  Polished (rough <= 0.05): a true mirror, one ray.  Rougher: the
-        // lobe's dice belong to the surface (a cell of the canonical world), not to the pixel, so both eyes meet the
-        // same micro-surface and its grain fuses as a finish lying on the metal instead of fighting between the eyes.
-        int eyed = OPTICS && OPTW && (depth > 0 ? FOOT_SEC : 1) && WL_DICE, perfect = eyed && m.rough <= 0.05f;
-        if (perfect) ng = 1;
-        else if (eyed) {
-            float cs = exp2f(ceilf(log2f(maxf(2 * foot_px(P), 1e-3f))));
-            uint32_t hh = hash32((uint32_t)(int)floorf(g->Pc.x / cs) * 73856093u ^ (uint32_t)(int)floorf(g->Pc.y / cs) * 19349663u ^ (uint32_t)(int)floorf(g->Pc.z / cs) * 83492791u ^ 0x7f4a7c15u);
-            o1 = (hh & 0xffff) / 65536.0f; o2 = (hash32(hh + 1) & 0xffff) / 65536.0f;
+        V3 acc = V(0, 0, 0);
+        V3 t, b;
+        basis(N, &t, &b);
+        float a = maxf(m.rough * m.rough, 0.001f);
+        float o1 = rnd(rng), o2 = rnd(rng);
+        int eyed = OPTICS && OPTW && (depth > 0 ? FOOT_SEC : 1) && WL_DICE;
+        int perfect = eyed && m.rough <= 0.05f;
+        if (perfect) {
+            ng = 1;
+        } else if (eyed) {
+            uint32_t hh = hash32(world_cell(g->Pc, P, 2) ^ 0x7f4a7c15u);
+            o1 = (hh & 0xffff) / 65536.0f;
+            o2 = (hash32(hh + 1) & 0xffff) / 65536.0f;
         }
         for (int i = 0; i < ng; i++) {
-            float u, v; r2(i, o1, o2, &u, &v);
+            float u, v;
+            r2(i, o1, o2, &u, &v);
             if (eyed) u = minf(u, 0.96f);                                // no far tail: it only makes fireflies
+            // the half vector: ggx_half, spelled out (see BIT-EXACT OUTPUT)
             float ct = sqrtf((1 - u) / (1 + (a * a - 1) * u)), stt = sqrtf(maxf(0, 1 - ct * ct)), ph = 2 * PI * v;
             V3 Hh = add(add(mul(t, stt * cosf(ph)), mul(b, stt * sinf(ph))), mul(N, ct));
             if (perfect) Hh = N;
             V3 rd = refl(mul(Vv, -1), Hh);
             if (dot(rd, Ng) <= 0) rd = refl(mul(Vv, -1), N);
             V3 F = F_sch(F0, maxf(dot(Vv, Hh), 0));
-            int keep = SKIP_EMIT_T; SKIP_EMIT_T = m.rough > 0.15f;
-            { int sec = depth > 0 && FOOT_SEC; NEXT_ON = 1; NEXT_F0 = sec ? FOOT_W : (D + maxf(P.z, 0)) / D;
-              NEXT_SP = (sec ? CUR_SP : 1.0f / D) + 2 * ksgn * g->curv * NEXT_F0 / maxf(dot(N, Vv), 0.2f) + 0.5f * a; }      // a: the lobe's own width
+            int keep = SKIP_EMIT_T;
+            SKIP_EMIT_T = m.rough > 0.15f;
+            Foot f = foot_here(P, depth);
+            foot_launch(f.w, f.sp + 2 * ksgn * g->curv * f.w / maxf(dot(N, Vv), 0.2f) + 0.5f * a);    // a: lobe width
             V3 L = trace_rad(Po, r2w(P, rd), depth + 1, rng, 0);
             SKIP_EMIT_T = keep;
-            float lL = lum(L), cap = 4.0f; if (lL > cap) L = mul(L, cap / lL);      // clamp the rare stray highlight
-            acc = add(acc, vm(F, L));
+            acc = add(acc, vm(F, clamp_lum(L, 4.0f)));                   // clamp the rare stray highlight
         }
         col = add(col, mul(acc, 1.0f / ng));
-    } else if (ngi == 0) {                   // deep in a chain of reflections: the sky alone
+    } else if (ngi == 0) {
         V3 rd = refl(mul(Vv, -1), N);
         V3 L = sky_dir(rd, 0);
-        float occl = 0.5f + 0.5f * clampf(-rd.y * 3, 0, 1);
-        col = add(col, mul(vm(F_sch(F0, maxf(dot(N, Vv), 0)), L), (1 - m.rough) * 0.6f * occl * (m.metal > 0.5f ? 1 : fspec * 4)));
+        float occl = 0.5f + 0.5f * clampf(-rd.y * 3, 0, 1);         // heading down: half of it hidden
+        col = add(col, mul(vm(F_sch(F0, maxf(dot(N, Vv), 0)), L),
+                           (1 - m.rough) * 0.6f * occl * (m.metal > 0.5f ? 1 : fspec * 4)));
     }
     return add(col, m.emis);
 }
