@@ -51,6 +51,9 @@ static void st_set_implicit(st_scene *s, st_implicit_fn f, void *user);
 
 // trace the canonical scene alone
 static int st_trace(const st_scene *s, const float o[3], const float d[3], float tmin, float tmax, int mode, st_hit *h);
+// trace copy n alone (the ray mapped back by T^-n; filters see copy n)
+static int st_trace_copy(const st_scene *s, int n, const float o[3], const float d[3], float tmin, float tmax, int mode,
+                         st_hit *h);
 // trace the whole sheared world (every copy the ray crosses, nearest first)
 static int st_world(const st_scene *s, const float o[3], const float d[3], float tmin, float tmax, int mode, st_hit *h);
 // the copy being traced (for filters of primitives that exist in some copies only)
@@ -801,15 +804,27 @@ ST_INLINE int st_trace_scene(const st_scene *S, const st_ray *r, float tmin, flo
 
 static int st_current_copy(void) { return ST_COPY; }
 
-static int st_trace(const st_scene *S, const float o[3], const float d[3], float tmin, float tmax, int mode,
-                    st_hit *h) {
-    h->copy = 0;
+// a ray already in the canonical scene, traced as copy n
+static int st_trace_as(const st_scene *S, int n, const float o[3], const float d[3], float tmin, float tmax, int mode,
+                       st_hit *h) {
+    h->copy = n;
     const float rd[3] = {st_inv(d[0]), st_inv(d[1]), st_inv(d[2])};
     st_ray r;
     st_ray_set(&r, o, d, rd);
-    ST_COPY = 0;
+    ST_COPY = n;
     float best = tmax;
     return st_trace_scene(S, &r, tmin, &best, mode, h);
+}
+
+static int st_trace(const st_scene *S, const float o[3], const float d[3], float tmin, float tmax, int mode,
+                    st_hit *h) {
+    return st_trace_as(S, 0, o, d, tmin, tmax, mode, h);
+}
+
+static int st_trace_copy(const st_scene *S, int n, const float o[3], const float d[3], float tmin, float tmax, int mode,
+                         st_hit *h) {
+    const float oc[3] = {o[0] - n * S->a * o[2], o[1], o[2]}, dc[3] = {d[0] - n * S->a * d[2], d[1], d[2]};
+    return st_trace_as(S, n, oc, dc, tmin, tmax, mode, h);
 }
 
 // ------------------------------------------------------------------------------------------------------------- world

@@ -725,17 +725,10 @@ void st_render(int y0, int y1, int OSX, int OSY, float *rgb, float *sep, long *s
 
 // One ray through the sheared world: out = t, u, v, prim, copy; returns 1 on a hit.  mode: 0 closest, 1 any shadow
 // caster, 2 glass; copy_only >= -1000: trace that one copy alone (the canonical scene mapped by T^-copy).
-// BUG(next step): with copy_only the engine filter sees copy 0, so per-copy objects are filtered as in copy 0
 int st_trace_ray(const float *o, const float *d, float tmax, int mode, int copy_only, float *out) {
     st_hit h;
-    int f;
-    if (copy_only > -1000) {
-        float oo[3] = {o[0] - copy_only * A * o[2], o[1], o[2]}, dd[3] = {d[0] - copy_only * A * d[2], d[1], d[2]};
-        f = st_trace(SCN, oo, dd, 0, tmax, mode, &h);
-        h.copy = copy_only;
-    } else {
-        f = st_world(SCN, o, d, 0, tmax, mode, &h);
-    }
+    int f = copy_only > -1000 ? st_trace_copy(SCN, copy_only, o, d, 0, tmax, mode, &h)
+                              : st_world(SCN, o, d, 0, tmax, mode, &h);
     if (!f) return 0;
     out[0] = h.t;
     out[1] = h.u;
