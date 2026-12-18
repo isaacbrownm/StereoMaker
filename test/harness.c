@@ -1,7 +1,8 @@
 // harness.c - renders a set of small test scenes through the exported st_* API and writes every buffer to a file,
 // so two builds of the library can be compared bit for bit.  Usage: harness <scene 0..10> <out.bin>
 // Scene 7 is scene 4 with the geometry sent again after the implicit surfaces: it must render the same.
-// Scenes 8-10: forty sphere lights (the light grid, light budgets), an emitter, a mirror, under warp or optics.
+// Scenes 8-10: forty sphere lights (the light grid, light budgets), an emitter, a mirror (in 8: dispersive glass under
+// warp), under warp or optics.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,6 +108,7 @@ int main(int argc, char **argv) {
         m3[6] = 1; m3[3] = 0; m3[4] = 0; m3[8] = 0.003f; m3[9] = 0.001f; m3[10] = 0.0005f; m3[45] = 0.05f; m3[42] = 300;
         m1[42] = 400; m1[43] = 0.6f; m1[44] = 4; m1[46] = 0.2f;
     }
+    if (scene == 8) { m2[6] = 1; m2[3] = 0; m2[31] = 0; m2[8] = 0.004f; m2[9] = 0.002f; m2[10] = 0.001f; m2[45] = 0.05f; }  // warped dispersive glass
     if (scene == 10) { m0[6] = 3; }
     st_materials(5, mat);
 

@@ -415,7 +415,7 @@ static void glass_dispersed(V3 *out, const MatS *m, const GlassHit *s, V3 P, V3 
         Rng r3 = *rng;                                       // every band rolls the same dice
         float tt;
         V3 tc = trace_rad(Pt, tdw, depth + 1, &r3, &tt);
-        // BUG(next step): Beer absorption uses the warped tt here; the single-ray path converts it with real_len first
+        if (WARP && tt < 1e29f) tt = real_len(Pt, add(Pt, mul(tdw, tt)));     // absorbed over the real length
         if (s->entering && tt < 1e29f) tc = vm(tc, beer(m->absorb, tt));
         if (ch == 0) out->x += tc.x * (1 - Fc.x);
         else if (ch == 1) out->y += tc.y * (1 - Fc.y);
