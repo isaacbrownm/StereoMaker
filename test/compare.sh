@@ -21,6 +21,10 @@ print('%s DIFFERS: max |rgb diff| %.3g, PSNR %s dB, %d bytes differ' % (sys.argv
 EOF
     fi
 done
+# the scene layer: its picture, depth and report, byte for byte
+for b in layer.png layer_depth.png layer_report.txt; do
+    if cmp -s "$R/$b" "$N/$b"; then echo "$b identical"; else echo "$b DIFFERS (or is missing)"; fail=1; fi
+done
 # the exported API: the engine's st_* functions (test/symbols.expected), nothing else
 EXP=$(dirname "$0")/symbols.expected
 if diff -q "$EXP" "$N/symbols.txt" >/dev/null; then echo "exported symbols as expected"

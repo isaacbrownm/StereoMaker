@@ -5,3 +5,4 @@ out*
 *.bundle
 *.png
 /stracer
+__pycache__/
