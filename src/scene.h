@@ -306,6 +306,29 @@ static int RD_USER;             // the caller chose: st_round, or its own visibl
 static int RD_STALE = 1;        // what st_round by default builds on changed since it was built
 
 static inline int prim_mat(int p) { return p < NTRI ? TM[p] : SM[p - NTRI]; }
+
+// Every primitive's material must exist: an id past the last is drawn with material 0 (said once on stderr), and a
+// scene given no materials is drawn in plain grey.  Checked where the materials are first read (a render, the photon
+// map), since st_geometry and st_materials may come in either order.
+static int MAT_CHECKED;
+static void mats_check(void) {
+    if (MAT_CHECKED) return;
+    MAT_CHECKED = 1;
+    if (!MAT || NMAT <= 0) {
+        free(MAT);
+        NMAT = 1;
+        MAT = calloc(MS, sizeof(float));
+        MAT[MAT_ALB] = MAT[MAT_ALB + 1] = MAT[MAT_ALB + 2] = 0.5f;
+        MAT[MAT_ROUGH] = 0.8f;
+        MAT[MAT_F0] = 0.04f;
+        fprintf(stderr, "stracer: no materials were given: the scene is drawn in plain grey\n");
+    }
+    int bad = 0;
+    for (int i = 0; i < NTRI; i++) if (TM[i] < 0 || TM[i] >= NMAT) TM[i] = 0, bad++;
+    for (int i = 0; i < NSPH; i++) if (SM[i] < 0 || SM[i] >= NMAT) SM[i] = 0, bad++;
+    if (bad) fprintf(stderr, "stracer: %d primitives name a material that is not there (there are %d): drawn with "
+                     "material 0\n", bad, NMAT);
+}
 static inline int prim_obj(int p) { return p < NTRI ? TO[p] : SO[p - NTRI]; }
 static inline V3 slot3(const float *p, int slot) { return V(p[slot], p[slot + 1], p[slot + 2]); }
 

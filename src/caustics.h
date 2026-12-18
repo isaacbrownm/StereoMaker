@@ -237,6 +237,7 @@ void st_caustics(int on, float rpx, float kdisc, int copies) {
     free(PSTART);
     PSTART = 0;
     if (!on || WARP || lum(SUN_C) <= 0) return;
+    mats_check();
     PH_RPX = rpx > 0 ? rpx : 2.5f;
     float hk = PH_RPX * sqrtf(PI / (kdisc > 0 ? kdisc : 150.0f));     // ray spacing, in picture pixels at the caster
     V3 st, sb;

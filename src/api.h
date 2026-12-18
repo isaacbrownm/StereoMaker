@@ -141,6 +141,7 @@ static void copy_primitives(const float *tri, const float *tnrm, const int *tmat
     memcpy(SM, smat, sizeof(int) * NSPH);
     memcpy(SO, sobj, sizeof(int) * NSPH);
     memcpy(PF, pflag, NPRIM);
+    MAT_CHECKED = 0;
 }
 
 // BMIN, BMAX: the slab around every primitive's box (pmn, pmx), padded so a flat scene (one ground plane) still has one
@@ -276,6 +277,7 @@ void st_bounds(float *out) {
 // n materials of MS floats (the MAT_ slots in scene.h)
 void st_materials(int n, const float *m) {
     free(MAT);
+    MAT_CHECKED = 0;
     NMAT = n;
     MAT = malloc(sizeof(float) * MS * n);
     memcpy(MAT, m, sizeof(float) * MS * n);
@@ -747,6 +749,7 @@ static void render_pixel_row(RenderBufs *b, int y, int OSX, int OSY, float *rgb,
 static void round_auto(void);
 void st_render_aux(int y0, int y1, int OSX, int OSY, float *rgb, float *sep, float *aux, long *stats) {
     ST_SHADED = ST_REUSED = ST_MISS = ST_CACHED = 0;
+    mats_check();
     round_auto();
     if (LG_DIRTY) lgrid_build();
     #pragma omp parallel
