@@ -972,7 +972,7 @@ static int scene_build(void) {
         flags[n + ns] = s->fl | (s->imp >= 0 ? ST_F_IMPL : 0);
         ns++;
     }
-    memcpy(flags, geo.fl, n);
+    if (n) memcpy(flags, geo.fl, n);                    // (geo.fl is 0 with no triangle)
     st_geometry(n, geo.tri, geo.nv, geo.mat, geo.obj, ns, sph, smat, sobj, flags, geo.uv);
 
     // the implicit shapes: each program behind a transform from the engine's frame to its own unit space

@@ -341,7 +341,7 @@ static RPair *rig_pairs(RThing *T, int *npair) {
         for (int k = j0 < 0 ? 0 : j0; k <= j1 && k < gh; k++)
             rcell_put(&C, &n, &cap, k, r, sep_at_d(maxf(d - S[3], 1e-3f)), sep_at_d(d + S[3]));
     }
-    qsort(C, (size_t)n, sizeof(RCell), rcell_cmp);
+    if (n) qsort(C, (size_t)n, sizeof(RCell), rcell_cmp);          // (C is 0 when nothing is in a band)
     int m = 0;                                          // one entry per (band, rig)
     for (int k = 0; k < n; k++) {
         if (m > 0 && C[m - 1].cell == C[k].cell && C[m - 1].rig == C[k].rig) {
@@ -368,7 +368,7 @@ static RPair *rig_pairs(RThing *T, int *npair) {
         k = e;
     }
     free(C);
-    qsort(P, (size_t)np, sizeof(RPair), rpair_cmp);
+    if (np) qsort(P, (size_t)np, sizeof(RPair), rpair_cmp);          // (P is 0 when there is no pair)
     int w = 0;                                          // one entry per pair: the tightest values
     for (int k = 0; k < np; k++) {
         if (w > 0 && P[w - 1].a == P[k].a && P[w - 1].b == P[k].b) {
