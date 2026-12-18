@@ -34,15 +34,8 @@ static inline float light_atten(const float *L, float dist) { return light_win(L
 // ------------------------------------------------------------------------------------------------------------------
 // the light grid
 
-// how far a light reaches in the warped world, generously (8 radii: emitter_backed looks that far)
-static float light_reach_w(const float *L) {
-    float r = maxf(L[LIGHT_RANGE], 8 * L[LIGHT_RADIUS]);
-    if (!WARP) return r;
-    float dL = light_pos(L).z - EYEP.z;
-    float fa = wfac(V(0, 0, maxf(dL - r, 1.0f) + EYEP.z));
-    float fb = wfac(V(0, 0, dL + r + EYEP.z));
-    return r * 1.5f * maxf(fa, fb);
-}
+// how far a light reaches, generously (8 radii: emitter_backed looks that far)
+static float light_reach(const float *L) { return maxf(L[LIGHT_RANGE], 8 * L[LIGHT_RADIUS]); }
 
 // the grid cell holding coordinate v along an axis that starts at v0 and has n cells
 static inline int lgrid_cell(float v, float v0, int n) { return clampi((int)((v - v0) / LG_CS), 0, n - 1); }
@@ -53,7 +46,7 @@ static void lgrid_pass(int *fill) {
     for (int i = 0; i < NL; i++) {
         const float *L = light_at(i);
         V3 p = light_pos(L);
-        float r = light_reach_w(L);
+        float r = light_reach(L);
         int a0 = lgrid_cell(p.y - r, LG_Y0, LG_NY);
         int a1 = lgrid_cell(p.y + r, LG_Y0, LG_NY);
         int b0 = lgrid_cell(p.z - r, LG_Z0, LG_NZ);
@@ -81,7 +74,7 @@ static void lgrid_build(void) {
     for (int i = 0; i < NL; i++) {
         const float *L = light_at(i);
         V3 p = light_pos(L);
-        float r = light_reach_w(L);
+        float r = light_reach(L);
         y0 = minf(y0, p.y - r);
         y1 = maxf(y1, p.y + r);
         z0 = minf(z0, p.z - r);
@@ -128,14 +121,7 @@ static inline const int *lights_near(V3 P, int *n, int *all) {
 
 // a copy of a light: which light, where (warped), its real distance and direction, its warped distance, and a rough
 // estimate of the light it brings (for the budget)
-typedef struct { int li; V3 Lc; float dist, distw, est; V3 dn; } LCand;
-
-// how far from P (in x) to look for copies of light L: its range, stretched by the warp at P (fP) and at the light,
-// and never less than the grid assumed
-static inline float light_reach_at(const float *L, float fP) {
-    if (!WARP) return L[LIGHT_RANGE];
-    return maxf(L[LIGHT_RANGE] * 1.5f * maxf(fP, wfac(light_pos(L))), light_reach_w(L));
-}
+typedef struct { int li; V3 Lc; float dist, est; V3 dn; } LCand;
 
 // The copies [k0, k1] of a point at depth z whose x lies within rw of dx from it (copy k is k A z along).  In front
 // of the picture plane (z < 0) the copies run the other way; on it they are one point.
@@ -151,10 +137,9 @@ static void copies_within(float dx, float rw, float z, int *k0, int *k1) {
 }
 
 // the copies k0..k1 of light L that may reach P (at most 13, around the middle)
-static void light_copies(const float *L, V3 P, float fP, int *k0, int *k1) {
-    float rw = light_reach_at(L, fP);
+static void light_copies(const float *L, V3 P, int *k0, int *k1) {
     V3 p = light_pos(L);
-    copies_within(P.x - p.x, rw, p.z, k0, k1);
+    copies_within(P.x - p.x, L[LIGHT_RANGE], p.z, k0, k1);
     if (*k1 - *k0 > 12) {
         int mid = (*k0 + *k1) / 2;
         *k0 = mid - 6;
@@ -162,11 +147,10 @@ static void light_copies(const float *L, V3 P, float fP, int *k0, int *k1) {
     }
 }
 
-// copy Lc of light li as a candidate for P (Pr: P unwarped).  0: out of its range, or behind a surface that lets no
-// light through
-static int light_cand(LCand *c, int li, V3 Lc, V3 P, V3 Pr, V3 N, V3 Ng, float transl) {
+// copy Lc of light li as a candidate for P.  0: out of its range, or behind a surface that lets no light through
+static int light_cand(LCand *c, int li, V3 Lc, V3 P, V3 N, V3 Ng, float transl) {
     const float *L = light_at(li);
-    V3 dl = WARP ? sub(unwarp(Lc), Pr) : sub(Lc, P);
+    V3 dl = sub(Lc, P);
     float dist = len(dl);
     if (dist > L[LIGHT_RANGE] || dist < 1e-3f) return 0;
     V3 dn = mul(dl, 1.0f / dist);
@@ -175,7 +159,6 @@ static int light_cand(LCand *c, int li, V3 Lc, V3 P, V3 Pr, V3 N, V3 Ng, float t
     c->Lc = Lc;
     c->dist = dist;
     c->dn = dn;
-    c->distw = WARP ? len(sub(Lc, P)) : dist;
     float rad = L[LIGHT_RADIUS], facing = transl > 0 ? 1.0f : maxf(dot(N, dn), 0.05f);
     c->est = lum(light_col(L)) * light_win(L, dist) / maxf(dist * dist, rad * rad) * facing;
     return 1;
@@ -183,8 +166,6 @@ static int light_cand(LCand *c, int li, V3 Lc, V3 P, V3 Pr, V3 N, V3 Ng, float t
 
 static int light_cands(V3 P, V3 N, V3 Ng, float transl, LCand *C) {
     int n = 0;
-    V3 Pr = unwarp(P);
-    float fP = wfac(P);
     int nl, all;
     const int *ids = lights_near(P, &nl, &all);
     for (int q = 0; q < nl; q++) {
@@ -192,11 +173,11 @@ static int light_cands(V3 P, V3 N, V3 Ng, float transl, LCand *C) {
         const float *L = light_at(li);
         int lob = (LOBJ && li < NLOBJ) ? LOBJ[li] : -1;        // a light of an object comes and goes with it
         int k0, k1;
-        light_copies(L, P, fP, &k0, &k1);
+        light_copies(L, P, &k0, &k1);
         for (int k = k0; k <= k1; k++) {
             if (lob >= 0 && !present(lob, k + VOFF)) continue;
             if (n >= MAXCAND) return n;
-            n += light_cand(&C[n], li, light_copy(L, k), P, Pr, N, Ng, transl);
+            n += light_cand(&C[n], li, light_copy(L, k), P, N, Ng, transl);
         }
     }
     return n;
@@ -224,7 +205,7 @@ static V3 light_one(const LitPt *s, const LCand *c, int ns_l, Rng *rng, float *v
     V3 lt, lb;
     basis(c->dn, &lt, &lb);
     float sinr = minf(rad / dist, 0.999f), cosr = sqrtf(1 - sinr * sinr);
-    float tmax = WARP ? c->distw - rad * wfac(c->Lc) * 1.01f : dist - rad * 1.01f;     // stop short of the sphere
+    float tmax = dist - rad * 1.01f;                                        // stop short of the sphere
     V3 sum = V(0, 0, 0);
     float o1 = rnd(rng), o2 = rnd(rng);
     float trs = 0;
@@ -236,7 +217,7 @@ static V3 light_one(const LitPt *s, const LCand *c, int ns_l, Rng *rng, float *v
         V3 Ld = nrm(add(mul(c->dn, ct), circle_pt(lt, lb, stt, ph)));
         V3 f = brdf_eval(s->m, s->N, s->Vv, Ld);
         if (lum(f) <= 0) continue;
-        V3 tr = shadow(s->Po, r2w(s->P, Ld), tmax);
+        V3 tr = shadow(s->Po, Ld, tmax);
         sum = add(sum, vm(f, tr));
         trs += lum(tr);
         ntr++;
@@ -263,7 +244,7 @@ static V3 direct_sun(const LitPt *s, V3 Pi, int ns_sun, Rng *rng, Highlight *hl)
         if (lum(f) <= 0) continue;
         V3 Ps = (dot(s->N, L) < 0) ? Pi : s->Po;
         SH_SUN = 1;
-        V3 tr = shadow(Ps, r2w(s->P, L), 1e9f);
+        V3 tr = shadow(Ps, L, 1e9f);
         SH_SUN = 0;
         sum = add(sum, vm(f, tr));
         svs = add(svs, tr);

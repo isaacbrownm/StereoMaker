@@ -2,9 +2,7 @@
 // edge anti-aliasing, fog, one row at a time.
 
 static float CL_HC = -1;            // the cloud deck's height above the eye, engine units (-1: no deck)
-static float HL_DISP = 1.0f;        // highlight disparity: the eye shift that re-aims each sample's highlights (0: off)
 static int AA_EDGE;                 // edge anti-aliasing: 0 off, 2 or 4 times the samples across edges
-static int AA_BORROW = 1;           // edge samples may borrow light from the regular samples beside them
 static long ST_SHADED, ST_REUSED, ST_MISS, ST_CACHED;      // render statistics (st_render_aux)
 static __thread int PH_DEPTH;       // 1 while tracing what lies behind a phantom
 
@@ -149,7 +147,7 @@ static void rec_put(Col *c, int surf) {
 // look painted on).  Sharing light between twins makes every repeat's highlights identical.  So each sample re-aims
 // the sun's and its strongest lamp's highlight at its own eye: repeat m of the canonical point is what an eye m
 // eye-spacings to the side sees, so the fused pair gets the true binocular highlight.  Visibility comes from the shaded
-// twin; the diffuse light is untouched.  HL_DISP scales the eye shift (1 physical; less: Templin's "microdisparity").
+// twin; the diffuse light is untouched.
 
 static inline V3 spec_only(V3 N, V3 Vv, V3 L, const HlRec *h) {
     float nl = dot(N, L), nv = dot(N, Vv);
@@ -167,7 +165,7 @@ static inline V3 spec_shift(V3 N, V3 Vt, V3 Vc, V3 L, const HlRec *h) {
 // the change a sample's own eye makes to its highlights (added to its shared light c)
 static V3 spec_fix(const Samp *s, const Col *c) {
     const HlRec *hl = &c->hl;
-    if (HL_DISP <= 0 || WARP || s->kind != SK_SURF || hl->ro < 0 || hl->ro > 0.85f) return V(0, 0, 0);
+    if (s->kind != SK_SURF || hl->ro < 0 || hl->ro > 0.85f) return V(0, 0, 0);
     int has_sun = lum(hl->sv) > 1e-4f && lum(SUN_C) > 0, has_lamp = lum(hl->li) > 1e-6f;
     if (!has_sun && !has_lamp) return V(0, 0, 0);
     V3 Q = shear(s->hit.P, (float)-s->m);
@@ -178,7 +176,7 @@ static V3 spec_fix(const Samp *s, const Col *c) {
         float w = pwin(c0 + k);
         if (w <= 1e-4f) continue;
         V3 Qk = shear(Q, (float)k);
-        float eo = eye_shift(s, Qk, k) * HL_DISP;
+        float eo = eye_shift(s, Qk, k);
         V3 Vc = nrm(sub(EYEP, Qk)), Vt = nrm(sub(add(EYEP, V(eo, 0, 0)), Qk));
         if (dot(N, Vc) < 0) continue;
         V3 d = V(0, 0, 0);
@@ -195,7 +193,6 @@ static V3 spec_fix(const Samp *s, const Col *c) {
     V3 lo = mul(c->c, -0.95f);                          // never take away more than is there
     return V(maxf(acc.x, lo.x), maxf(acc.y, lo.y), maxf(acc.z, lo.z));
 }
-void st_highlights(float k) { HL_DISP = k; }
 
 // ------------------------------------------------------------------------------------------------------------------
 // NORMALS: which way the thing a sample sees faces, on the canonical copy
@@ -486,15 +483,6 @@ static inline int same_seen(const Samp *a, const Samp *s, int m) {
 static inline int same_surf(const Samp *a, const Samp *s) { return same_seen(a, s, 0); }      // a in the central repeat
 static inline int same_here(const Samp *a, const Samp *s) { return same_seen(a, s, s->m); }    // a in s's repeat
 
-// sees a lustre object or material (kept out of the soft lock)
-static inline int samp_lustre(const Samp *s) {
-    if (OVARY && s->obj >= 0 && s->obj < NOBJ_P && (OVARY[s->obj] & OV_LUSTRE)) return 1;
-    if (MDRIFT && (s->kind == SK_SURF || s->kind == SK_MIRROR)) {
-        int di = mat_drift(prim_mat(samp_seen(s)->prim));
-        return di >= 0 && drift_consts(di)[DK_LUSTRE] > 0;
-    }
-    return 0;
-}
 // its look differs per copy, so no other copy's light will do
 static inline int samp_varies(const Samp *s) {
     if (OVARY && s->obj >= 0 && s->obj < NOBJ_P && (OVARY[s->obj] & OV_TINT)) return 1;
@@ -616,7 +604,7 @@ static Col sky_col(const Samp *s, float y) {
 // (or OPRES gives copies their own things).  An optic sample's highlights are already its own eye's.
 static void shade_own(const Row *r, const Samp *s, Col *c) {
     Rng rng = samp_rng(r, s);
-    VOFF = (OPRES || PERCOPY || samp_varies(s)) ? s->m : 0;
+    VOFF = (OPRES || samp_varies(s)) ? s->m : 0;
     c->c = shade_at(s, r->y, &rng);
     VOFF = 0;
     c->i = AUX_IND;
@@ -644,7 +632,7 @@ static int central_light(const Row *r, const Samp *L, const Col *LC, int j, floa
 // a sample's light: from the central repeat's samples of this row (or what they see behind their veils), from what
 // other repeats kept, or shaded where it stands (and kept)
 static int sample_light(Row *r, const Samp *s, Col *out) {
-    if (samp_optic(s) || PERCOPY || samp_varies(s)) {     // its look differs per eye or per copy: shade it here
+    if (samp_optic(s) || samp_varies(s)) {     // its look differs per eye or per copy: shade it here
         shade_own(r, s, out);
         return LIT_SHADED;
     }
@@ -671,7 +659,6 @@ static int borrow_light(const Row *r, const Samp *s, float x, Col *out) {
     else return 0;
     return 1;
 }
-void st_aa_borrow(int on) { AA_BORROW = on; }
 
 // The fog in front of a sample, up to its depth: along its own line of sight at picture x, or (FOG_TWIN) along the line
 // of sight to its twin in the central repeat, which gives every repeat the same fog.  A sky seen in the water keeps
@@ -729,7 +716,6 @@ static void light_repeats(Row *r, const Samp *L, Col *LC) {
 }
 // stage 4: each sample's own highlights, kept apart until the edge samples have read the shared light
 static void row_highlights(Row *r) {
-    if (HL_DISP <= 0) return;
     r->K = malloc(sizeof(V3) * (size_t)r->N);
     if (r->K) {
         for (int i = 0; i < r->N; i++) r->K[i] = spec_fix(&r->S[i], &r->C[i]);
@@ -780,7 +766,7 @@ static Col edge_light(Row *r, const Samp *s, float x) {
     if (is_sky(s)) {
         c = sky_col(s, r->y);
     } else {
-        int borrowed = AA_BORROW && borrow_light(r, s, x, &c);
+        int borrowed = borrow_light(r, s, x, &c);
         if (!borrowed && sample_light(r, s, &c) == LIT_SHADED) r->nlight[LIT_SHADED]++;
         if (r->K) c.c = add(c.c, spec_fix(s, &c));
     }

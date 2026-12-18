@@ -1,10 +1,8 @@
-// api.h - the exported API (called from Python through ctypes).  Entry points that belong to one part live there:
-// st_implicits* (implicit.h), st_dapple (world.h), st_cloud_aspect (sky.h), st_volumes, st_fog_* (media.h),
-// st_highlights, st_aa_borrow (render.h), st_caustic* (caustics.h), st_denoise* (denoise.h), st_perlin* (noise.h).
+// api.h - the exported API (called from C: the example, and the scene layer in compose.h).  Entry points that belong to
+// one part live there: st_implicits* (implicit.h), st_dapple (world.h), st_cloud_aspect (sky.h), st_volumes, st_fog_*
+// (media.h), st_caustic* (caustics.h), st_denoise_twin (denoise.h), st_perlin* (noise.h), st_round* (round.h).
 
 // per-pixel buffers the caller owns, written by st_render_aux next to rgb and sep (0: not wanted)
-static float *VARBUF;      // how much its samples see what differs per copy (samp_var_weight)
-static float *SEP2BUF;     // the separation of its other layer, where a sheer shows two (else its own)
 static float *DEPTHBUF;    // 3 per pixel: mean ln(modelled depth D + z) of its surface samples, their share, the object
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -231,23 +229,6 @@ int st_geometry(int ntri, const float *tri, const float *tnrm, const int *tmat, 
     implicit_attach();
     RD_STALE = 1;
     return st_nodes(SCN);
-}
-
-static int visible_build(const float *tri, const unsigned char *flags);
-
-// TWO WORLDS: the triangles the eyes see (same count and order as st_geometry's, absolute corners, 9 floats each), and
-// optionally the spheres (same count); ntri = 0 goes back to one world.  Call after st_geometry (and st_implicits).
-// The slab and copy extent cover both worlds.  Returns the number of BVH nodes, or -1 on a count mismatch.
-int st_visible_geometry(int ntri, const float *tri, int nsph, const float *sph) {
-    RD_USER = 1;
-    visible_free();
-    if (ntri <= 0) return 0;
-    if (ntri != NTRI || (nsph > 0 && nsph != NSPH)) return -1;
-    if (nsph > 0) {
-        SPHV = malloc(sizeof(float) * 4 * (size_t)nsph);
-        memcpy(SPHV, sph, sizeof(float) * 4 * (size_t)nsph);
-    }
-    return visible_build(tri, PF);
 }
 
 // the visible world from its absolute triangle corners (TVV is made here) and SPHV (if set); flags: per primitive
@@ -520,40 +501,17 @@ void st_gi(int bounces, float clamp) { GI_BOUNCES = bounces; GI_CLAMP = clamp; }
 void st_aa(int edge) { AA_EDGE = edge == 2 || edge == 4 ? edge : 0; }
 
 // ------------------------------------------------------------------------------------------------------------------
-// DEPTH COMPRESSION (see DEPTH COMPRESSION in world.h)
+// DEPTH COMPRESSION (see DEPTH COMPRESSION and COMPRESSION IN TWO WORLDS in world.h)
 
-// gamma = 1 turns it off; dn: the engine depth D + Z that keeps its place
-void st_warp(float gamma, float dn) {
-    WARP = fabsf(gamma - 1.0f) > 1e-6f;
-    WG = WARP ? gamma : 1.0f;
+// the modelled world stays real, the eyes see its depths squeezed by gamma (1: off); dn: the engine depth D + Z that
+// keeps its place
+void st_warp_cw(float gamma, float dn) {
+    CW = fabsf(gamma - 1.0f) > 1e-6f;
+    WG = CW ? gamma : 1.0f;
     WDN = dn > 0 ? dn : D;
     LG_DIRTY = 1;
-    CW = 0;
     RD_STALE = 1;
 }
-
-// the same compression in two worlds: the modelled world real, the visible one compressed (st_visible_geometry)
-void st_warp_cw(float gamma, float dn) {
-    st_warp(gamma, dn);
-    if (!WARP) return;
-    WARP = 0;
-    CW = 1;
-}
-
-// per-primitive similarity factors for shape-preserving compression (0: the smooth warp); n = 0 clears them
-void st_cw_shapes(int n, const float *kh) {
-    free(KH);
-    KH = 0;
-    NKH = 0;
-    if (n <= 0 || !kh) return;
-    RD_USER = 1;
-    KH = malloc(sizeof(float) * (size_t)n);
-    memcpy(KH, kh, sizeof(float) * (size_t)n);
-    NKH = n;
-}
-
-// per-eye optics under depth compression too (each eye traces the compressed world)
-void st_optics_warp(int on) { OPT_WARP = on; }
 
 // ------------------------------------------------------------------------------------------------------------------
 // PER-COPY OBJECTS (see PER-COPY WORLDS in scene.h)
@@ -597,7 +555,6 @@ void st_set_light_objects(int nl, const int *objs) {
 }
 
 // 1: every copy is shaded in its own world (no light borrowed from the twin)
-void st_set_percopy(int on) { PERCOPY = on; }
 
 // true optics: glass and polished metal traced from each repeat's own eye (2: all traced gloss); gain: the eye shift
 // per repeat, in eye spacings
@@ -606,30 +563,12 @@ void st_set_optics(int on, float gain) { OPTICS = on; OPT_GAIN = gain; }
 // ------------------------------------------------------------------------------------------------------------------
 // RENDERING
 
-void st_set_varbuf(float *buf) { VARBUF = buf; }
-void st_set_sep2buf(float *buf) { SEP2BUF = buf; }
 // per pixel (3 floats): the mean log of the modelled depth (D + z) of the surfaces its samples see, the share of its
 // samples that see a surface, and their object (-1: none or several).  For measuring roundness (test/roundmeter.py).
 void st_set_depthbuf(float *buf) { DEPTHBUF = buf; }
 
-// A sample's VARBUF weight: 1000 where every repeat must keep its own view (optics, a sheer's two depths, lustre),
-// 1 where it sees something that differs per copy, else 0.
-static float samp_var_weight(const Samp *s, const Samp *sb) {
-    if (samp_optic(s) || sb->kind != SK_NONE) return 1000.0f;
-    int surf = s->kind == SK_SURF || s->kind == SK_MIRROR;
-    int vary_obj = OVARY && surf && s->obj >= 0 && s->obj < NOBJ_P && OVARY[s->obj];
-    if (vary_obj || samp_varies(s)) return samp_lustre(s) ? 1000.0f : 1.0f;
-    return 0;
-}
-
-// A sample's SEP2BUF separation: where a sheer sample also sees what lies behind it (sb), the separation of the layer
-// it shows less of (the one samp_sep does not pick); else its own.
-static inline float samp_sep2(const Samp *s, const Samp *sb) {
-    return sb->kind != SK_NONE ? (s->al > 0.5f ? s->sep : sb->sep) : s->sep;
-}
-
 // One thread's buffers: a sample row for do_row (W * OSX samples: see Row), the fog of a picture row (0: no fog; see
-// fog_table), and per-pixel sums of colour, of the aux channels (3 per pixel), separation, VARBUF and SEP2BUF.
+// fog_table), and per-pixel sums of colour, of the aux channels (3 per pixel), separation and DEPTHBUF.
 typedef struct {
     Samp *S, *SB;
     Col *C, *CB;
@@ -640,7 +579,7 @@ typedef struct {
     float *es;
     float *SL, *FT;
     V3 *acc, *xacc;
-    float *sacc, *vacc, *s2acc;
+    float *sacc;
     float *dacc, *dn;
     int *dobj;
 } RenderBufs;
@@ -661,8 +600,6 @@ static void render_bufs_alloc(RenderBufs *b, int OSX) {
     b->acc = malloc(sizeof(V3) * W);
     b->xacc = malloc(sizeof(V3) * 3 * W);
     b->sacc = malloc(sizeof(float) * W);
-    b->vacc = calloc((size_t)W, sizeof(float));
-    b->s2acc = calloc((size_t)W, sizeof(float));
     b->dacc = calloc((size_t)W, sizeof(float));
     b->dn = calloc((size_t)W, sizeof(float));
     b->dobj = calloc((size_t)W, sizeof(int));
@@ -684,8 +621,6 @@ static void render_bufs_free(RenderBufs *b) {
     free(b->acc);
     free(b->xacc);
     free(b->sacc);
-    free(b->vacc);
-    free(b->s2acc);
     free(b->dacc);
     free(b->dn);
     free(b->dobj);
@@ -695,7 +630,7 @@ static void pix_sums_clear(RenderBufs *b) {
     for (int x = 0; x < W; x++) {
         b->acc[x] = V(0, 0, 0);
         b->xacc[3 * x] = b->xacc[3 * x + 1] = b->xacc[3 * x + 2] = V(0, 0, 0);
-        b->sacc[x] = b->vacc[x] = b->s2acc[x] = 0;
+        b->sacc[x] = 0;
         b->dacc[x] = b->dn[x] = 0;
         b->dobj[x] = -3;
     }
@@ -713,8 +648,6 @@ static inline void pix_sum_add(RenderBufs *b, int x, const Col *c, float sep, in
 // sample i of the row into its pixel's sums; an edge pixel takes its finer samples instead, once
 static void pix_sum_sample(RenderBufs *b, int i, int OSX, int with_aux) {
     int x = i / OSX;
-    if (SEP2BUF) b->s2acc[x] += samp_sep2(&b->S[i], &b->SB[i]);
-    if (VARBUF) b->vacc[x] += samp_var_weight(&b->S[i], &b->SB[i]);
     if (DEPTHBUF && b->S[i].kind == SK_SURF) {
         b->dacc[x] += logf(maxf(b->S[i].hit.P.z + D, 1e-3f));
         b->dn[x] += 1;
@@ -735,8 +668,6 @@ static void pix_sums_write(const RenderBufs *b, int y, float k, float *rgb, floa
         rgb[p * 3 + 1] = b->acc[x].y * k;
         rgb[p * 3 + 2] = b->acc[x].z * k;
         sep[p] = b->sacc[x] * k;
-        if (VARBUF) VARBUF[p] = b->vacc[x] * k;
-        if (SEP2BUF) SEP2BUF[p] = b->s2acc[x] * k;
         if (DEPTHBUF) {
             DEPTHBUF[p * 3] = b->dn[x] > 0 ? b->dacc[x] / b->dn[x] : 0;
             DEPTHBUF[p * 3 + 1] = b->dn[x] * k;
@@ -795,50 +726,4 @@ void st_render_aux(int y0, int y1, int OSX, int OSY, float *rgb, float *sep, flo
     stats[1] = ST_REUSED;
     stats[2] = ST_MISS;
     stats[3] = ST_CACHED;
-}
-
-void st_render(int y0, int y1, int OSX, int OSY, float *rgb, float *sep, long *stats) {
-    st_render_aux(y0, y1, OSX, OSY, rgb, sep, 0, stats);
-}
-
-// ------------------------------------------------------------------------------------------------------------------
-// TOOLS
-
-// One ray through the sheared world: out = t, u, v, prim, copy; returns 1 on a hit.  mode: 0 closest, 1 any shadow
-// caster, 2 glass; copy_only >= -1000: trace that one copy alone (the canonical scene mapped by T^-copy).
-int st_trace_ray(const float *o, const float *d, float tmax, int mode, int copy_only, float *out) {
-    st_hit h;
-    int f = copy_only > -1000 ? st_trace_copy(SCN, copy_only, o, d, 0, tmax, mode, &h)
-                              : st_world(SCN, o, d, 0, tmax, mode, &h);
-    if (!f) return 0;
-    out[0] = h.t;
-    out[1] = h.u;
-    out[2] = h.v;
-    out[3] = (float)h.prim;
-    out[4] = (float)h.copy;
-    return f;
-}
-
-// A quick look at a world before it is placed (fit_view): trace a grid of eye rays (pw x ph, over the picture w x h
-// with viewing distance d, centre column xc and horizon row yh) against triangles in camera coordinates (x right,
-// y down, z ahead, eye at 0) and write the depth (z) of the nearest hit, or -1 where a ray meets nothing.
-void st_probe(int ntri, const float *tri, int pw, int ph, float w, float h, float d, float xc, float yh, float *out) {
-    float *tv = malloc(sizeof(float) * 9 * ((size_t)ntri + 1));
-    unsigned char *fl = malloc((size_t)ntri + 1);
-    for (int i = 0; i < ntri; i++) {
-        tri_edges(tri + (size_t)i * 9, tv + (size_t)i * 9);
-        fl[i] = ST_F_SHADOW;
-    }
-    st_scene *sc = st_build(ntri, tv, 0, 0, fl);
-    #pragma omp parallel for schedule(dynamic, 4)
-    for (int j = 0; j < ph; j++) for (int i = 0; i < pw; i++) {
-        float x = (i + 0.5f) * w / pw, y = (j + 0.5f) * h / ph;
-        V3 dd = nrm(V(x - xc, y - yh, d));
-        float o3[3] = {0, 0, 0}, d3[3] = {dd.x, dd.y, dd.z};
-        st_hit hh;
-        out[(size_t)j * pw + i] = st_trace(sc, o3, d3, 1e-6f, 1e30f, ST_CLOSEST, &hh) ? hh.t * dd.z : -1.0f;
-    }
-    st_free(sc);
-    free(tv);
-    free(fl);
 }

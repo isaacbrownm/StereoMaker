@@ -24,7 +24,7 @@ static inline int caster_kind(const float *M) {
 }
 
 // ------------------------------------------------------------------------------------------------------------------
-// the photon grid: a spatial hash of cells PH_RCELL / 2 wide
+// the photon grid: a spatial hash of cells 2 PH_RCELL wide
 
 static inline void ph_cell(const float *p, int *c) {
     float k = 0.5f / PH_RCELL;
@@ -152,7 +152,8 @@ static void ph_interact(const Geo *g, V3 d, V3 phi, float cut, float td, int dsp
         ph_metal(g, M, d, phi, cut, td, dsp, depth);
         return;
     }
-    if (depth == 0 || (int)M[MAT_TYPE] != MT_STD) return;                // emitters and floor mirrors keep nothing
+    // the sun's own first hit is not a caustic; emitters and floor mirrors keep nothing
+    if (depth == 0 || (int)M[MAT_TYPE] != MT_STD) return;
     V3 P = g->P, Ng = g->Ng;
     if (fabsf(copyc(P)) > 1.6f) return;
     // dispersed: red .. green .. blue across the spectrum, each averaging 1
@@ -237,7 +238,7 @@ void st_caustics(int on, float rpx, float kdisc, int copies) {
     NPH = 0;
     free(PSTART);
     PSTART = 0;
-    if (!on || WARP || lum(SUN_C) <= 0) return;
+    if (!on || lum(SUN_C) <= 0) return;
     mats_check();
     PH_RPX = rpx > 0 ? rpx : 2.5f;
     float hk = PH_RPX * sqrtf(PI / (kdisc > 0 ? kdisc : 150.0f));     // ray spacing, in picture pixels at the caster
@@ -276,8 +277,9 @@ void st_caustics(int on, float rpx, float kdisc, int copies) {
 // ------------------------------------------------------------------------------------------------------------------
 // gathering
 
-// the caustic irradiance at P (normal n), from the photons within a disc a few picture pixels wide
-static V3 caustic_E(V3 P, V3 n) {
+// the caustic irradiance at P (normal n), from the photons within a disc a few picture pixels wide (out of line, as
+// it always was: inlined, its sums round otherwise)
+static __attribute__((noinline)) V3 caustic_E(V3 P, V3 n) {
     float c = copyc(P);
     if (fabsf(c) > 1.5f) P = shear(P, -roundf(c));
     float r = clampf(PH_RPX * foot_px(P), 0.5f * PH_RCELL, PH_RCELL), r2_ = r * r;
@@ -301,18 +303,6 @@ static V3 caustic_E(V3 P, V3 n) {
         }
     }
     return mul(E_, 2.0f / (PI * r2_));
-}
-
-// tools: the caustic irradiance at p (normal n), or -1 when there is no photon map
-void st_caustic_probe(const float *p, const float *n, float *out) {
-    if (NPH <= 0) {
-        out[0] = out[1] = out[2] = -1;
-        return;
-    }
-    V3 e = caustic_E(V(p[0], p[1], p[2]), V(n[0], n[1], n[2]));
-    out[0] = e.x;
-    out[1] = e.y;
-    out[2] = e.z;
 }
 
 // tools: the positions of the first nmax photons (*n: how many were written)

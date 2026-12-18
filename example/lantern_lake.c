@@ -36,26 +36,16 @@
 //   * every compact thing is seen through its own stereo homology, so it looks as round as it is (st_round, on by
 //     default); the bounce light is path traced, then filtered across twins (st_denoise_twin)
 //
-// WHAT IT LEAVES OUT, and why: the calls it has a better choice for, and the ones for looking inside a render.
-//   * st_render is st_render_aux without the channels st_denoise_twin needs; st_denoise is the plain filter that
-//     st_denoise_twin improves on (it also averages the copies of each point)
-//   * st_warp compresses depth by moving the geometry itself, where st_warp_cw keeps the modelled world real;
-//     st_round and st_round_auto choose or turn off the homologies by hand, where the default (on, chosen per object)
-//     is what a scene wants; st_visible_geometry and st_cw_shapes set the visible world by hand, which st_round
-//     builds; st_set_percopy shades every copy alone, without the light its twin found (slower, noisier); st_fog_off
-//     drops the fog grid
-//   * st_set_varbuf and st_set_sep2buf: how much each pixel sees what differs per copy, and the separation of what a
-//     sheer surface shows behind it, for tools that read the render
-//   * st_probe, st_trace_ray, st_relief_eval, st_implicit_eval, st_caustic_probe: questions to the engine about one
-//     point or ray, for tools and tests (the example asks only for the counts that st_implicit_stats and
-//     st_caustic_dump report)
+// WHAT IT LEAVES OUT, and why: st_round and st_round_auto choose or turn off the homologies by hand, where the
+// default (on, chosen per object) is what a scene wants; st_fog_off drops the fog grid (for a program that renders
+// one scene after another).
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <zlib.h>
+#include <time.h>
 
 // ------------------------------------------------------------------------------------------------------------------
 // THE ENGINE'S API (src/api.h and the parts it names)
@@ -81,10 +71,7 @@ void st_light_budget2(int gi, int sec, int adapt);
 void st_quality(int ns_sun, int ns_ao, int ns_light, int ns_gloss, float blend, float ao_range, float tol);
 void st_gi(int bounces, float clamp);
 void st_aa(int edge);
-void st_aa_borrow(int on);
-void st_highlights(float k);
 void st_warp_cw(float gamma, float dn);
-void st_optics_warp(int on);
 void st_set_presence(int nobj, const uint64_t *masks, const unsigned char *vary);
 void st_set_tint(int nobj, const float *tint);
 void st_set_light_objects(int nl, const int *objs);
@@ -104,8 +91,8 @@ void st_caustic_dump(float *out, int nmax, int *n);
 void st_textures_clear(void);
 void st_set_depthbuf(float *buf);
 void st_render_aux(int y0, int y1, int osx, int osy, float *rgb, float *sep, float *aux, long *stats);
-void st_denoise_twin(int w, int h, int y0, int y1, float *rgb, const float *sep, const float *aux, int iters,
-                     float sig_l, float sig_n, float sig_s, float xc, float tol, const float *src, int bx0, int bx1);
+void st_denoise_twin(int w, int y0, int y1, float *rgb, const float *sep, const float *aux, int iters, float sig_l,
+                     float sig_n, float sig_s, float xc, float tol);
 
 // the engine's parameter slots used here (named as in src/scene.h)
 enum { MS = 52 };
@@ -1124,7 +1111,6 @@ int main(int argc, char **argv) {
     // depth: the global map brings the far shore within reach; every compact thing keeps its own roundness
     st_warp_cw(0.55f, 2.4f * D);
     st_set_optics(1, 1);
-    st_optics_warp(1);
     air(E, H);
     st_caustics(1, 2.5f, 150, 1);
 
@@ -1132,8 +1118,6 @@ int main(int argc, char **argv) {
     st_quality(6, 6, 3, 3, 0.06f, 1e9f, 0.75f);
     st_gi(2, 6.0f);
     st_aa(2);
-    st_aa_borrow(1);
-    st_highlights(1);
 
     float *rgb = calloc((size_t)W * H * 3, sizeof(float)), *sep = calloc((size_t)W * H, sizeof(float));
     float *aux = calloc((size_t)W * H * 9, sizeof(float));
@@ -1158,7 +1142,7 @@ int main(int argc, char **argv) {
     st_caustic_dump(photons, 4096, &nph);
     fprintf(stderr, "implicit surfaces: %.0f marches, %.1f steps each; caustic photons stored: %d%s\n", ims[0],
             ims[1] / (ims[0] > 0 ? ims[0] : 1), nph, nph == 4096 ? " or more" : "");
-    st_denoise_twin(W, H, 0, H, rgb, sep, aux, 3, 4, 32, 1 * KS, W / 2.0f, 0.75f, 0, 0, 0);
+    st_denoise_twin(W, 0, H, rgb, sep, aux, 3, 4, 32, 1 * KS, W / 2.0f, 0.75f);
     if (raw) {
         FILE *f = fopen(raw, "wb");
         float hd[4] = {(float)W, (float)H, E, D};

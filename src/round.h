@@ -778,66 +778,10 @@ static int round_build(void) {
     return nodes;
 }
 
-// A WORLD BROUGHT IN WARPED.  Under st_warp the caller hands over the world already compressed (every corner moved
-// along its eye ray to d' = dn (d / dn)^gamma, every sphere scaled about the eye), lit through the warp's Jacobian.
-// The homologies need the real shapes, so st_round takes the warp off the modelled world - exactly: corners and
-// spheres go back along their eye rays, normals and tangents through the Jacobian - and keeps the warp as the global
-// map of the two worlds.  Turned off, it puts the warp back.  Bounded implicits keep their own frames and stay.
-static void *RD_UNWARPED;           // the modelled world st_round took the warp off (0: none)
-
-static inline V3 depth_move(V3 P, int back) {
-    float d = maxf(P.z - EYEP.z, 1e-3f);
-    return add(EYEP, mul(sub(P, EYEP), (back ? real_depth(d) : vis_depth(d)) / d));
-}
-
-// back = 1: warped -> real, 0: real -> warped (WARP must be on: the direction maps read it)
-static void world_rewarp(int back) {
-    float *tri = malloc(sizeof(float) * 9 * ((size_t)NTRI + 1));
-    for (int p = 0; p < NTRI; p++) for (int q = 0; q < 3; q++) {
-        V3 P = tri_corner(p, q), Q = depth_move(P, back);
-        V3 n = slot3(TN, p * 9 + q * 3), m = back ? n2r(P, n) : n2w(Q, n);
-        for (int a = 0; a < 3; a++) {
-            tri[p * 9 + q * 3 + a] = a == 0 ? Q.x : a == 1 ? Q.y : Q.z;
-            TN[p * 9 + q * 3 + a] = a == 0 ? m.x : a == 1 ? m.y : m.z;
-        }
-        if (!TTAN) continue;
-        V3 t = slot3(TTAN, p * 9 + q * 3), u = back ? w2r(P, t) : r2w(Q, t);
-        TTAN[p * 9 + q * 3] = u.x;
-        TTAN[p * 9 + q * 3 + 1] = u.y;
-        TTAN[p * 9 + q * 3 + 2] = u.z;
-    }
-    for (int p = 0; p < NTRI; p++) {
-        tri_edges(tri + p * 9, TV + p * 9);
-        TUVS[p] = tex_stretch(tri + p * 9, TUV + p * 6);
-    }
-    for (int j = 0; j < NSPH; j++) {
-        float *S = SPH + (size_t)j * 4;
-        if (PF[NTRI + j] & ST_F_IMPL) continue;
-        V3 C = V(S[0], S[1], S[2]), Q = depth_move(C, back);
-        float k = (Q.z - EYEP.z) / maxf(C.z - EYEP.z, 1e-3f);
-        S[0] = Q.x;
-        S[1] = Q.y;
-        S[2] = Q.z;
-        S[3] *= k;
-    }
-    float *pmn = malloc(sizeof(float) * 3 * NPRIM), *pmx = malloc(sizeof(float) * 3 * NPRIM);
-    for (int p = 0; p < NPRIM; p++) prim_bounds(p, pmn + p * 3, pmx + p * 3);
-    world_slab(pmn, pmx);
-    CEXT = copy_extent(tri, pmn, pmx);
-    free(pmn);
-    free(pmx);
-    free(tri);
-    st_free(SCN);
-    SCN = st_build(NTRI, TV, NSPH, SPH, PF);
-    world_setup(SCN, BMIN, BMAX, CEXT);
-    implicit_attach();
-    LG_DIRTY = 1;
-}
-
 static int round_set(const float *p);
 
 // p (RD_NSLOT floats, 0: the default): RD_ON = 1 builds the visible world with a homology per compact thing (call
-// after st_geometry, st_implicits and st_warp_cw / st_warp; the global map, if any, is kept for extended things);
+// after st_geometry, st_implicits and st_warp_cw; the global map, if any, is kept for extended things);
 // RD_ON = 0 (or p = 0) goes back to one world, or under st_warp_cw to the global map alone.  Returns the number of
 // visible BVH nodes.
 // st_round is on by default: a scene that never calls it gets it, with the default parameters, at each render after
@@ -872,25 +816,12 @@ static int round_set(const float *p) {
     static const float def[RD_NSLOT] = {0, 1.0f, 0.3f, 0.15f, 1.33f, 0.5f, 0.97f, 0.25f, 1.0f, 0.5f};
     for (int i = 0; i < RD_NSLOT; i++) RD[i] = p && p[i] != 0 ? p[i] : def[i];
     visible_free();
-    if (RD_UNWARPED && RD_UNWARPED != SCN) RD_UNWARPED = 0;           // new geometry came in since
     if (!p || p[RD_ON] <= 0 || NPRIM == 0) {
-        if (RD_UNWARPED) {
-            WARP = 1;
-            world_rewarp(0);
-            RD_UNWARPED = 0;
-            CW = 0;
-            return 0;
-        }
         CW = WG != 1.0f && CW;
         if (!CW || NPRIM == 0) return 0;
         RD[RD_COMPACT] = -1;                        // the global map's own visible world: every thing extended
         return round_build();
     }
-    if (WARP && RD_UNWARPED != SCN) {               // (taken off once: a later st_warp only sets the map)
-        world_rewarp(1);
-        RD_UNWARPED = SCN;
-    }
     CW = 1;
-    WARP = 0;
     return round_build();
 }

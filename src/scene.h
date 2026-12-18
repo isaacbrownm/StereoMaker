@@ -224,7 +224,6 @@ static float *OTINT;                // per object x 64 copies: albedo tint (3) a
 static int NOBJ_T;                  // objects in OTINT
 static int *LOBJ;                   // per light: the object it belongs to (-1: none), so it comes and goes with it
 static int NLOBJ;
-static int PERCOPY;                 // 1: every copy is shaded in its own world (no light borrowed from the twin)
 enum { OV_TINT = 2, OV_LUSTRE = 4 };    // OVARY: tinted per copy (OTINT), binocular lustre
 
 // DRIFT FIELDS.  A material's look as a smooth function of where the shaded point shows across the picture (u = its
@@ -302,7 +301,7 @@ enum {
     RD_NSLOT = 16
 };
 // st_round is on by default: a scene whose caller never chose gets it at its next render (round_auto, round.h)
-static int RD_USER;             // the caller chose: st_round, or its own visible world (st_visible_geometry, KH)
+static int RD_USER;             // the caller chose with st_round
 static int RD_STALE = 1;        // what st_round by default builds on changed since it was built
 static int RD_AUTO = 1;         // st_round by default on (st_round_auto)
 

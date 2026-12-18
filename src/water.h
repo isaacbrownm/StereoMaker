@@ -108,7 +108,7 @@ static inline float pwin(float c) { return pwin_b(c, BLEND); }
 // thing: a reflection sits at the depth of its virtual image, a glass ball holds the inverted world at its real image,
 // and sparkle differs between the eyes as it does on real glitter.
 static inline int samp_optic(const Samp *s) {
-    if (!OPTICS || !OPTW || s->kind != SK_SURF) return 0;
+    if (!OPTICS || s->kind != SK_SURF) return 0;
     const float *M = MAT + (size_t)prim_mat(s->hit.prim) * MS;
     int type = (int)M[MAT_TYPE];
     if (M[MAT_OPTIC] > 0) return 1;                                     // asked for by the material
@@ -372,7 +372,7 @@ static V3 wsurf_bounce(const MatS *m, V3 Pk, V3 N, V3 Vv, Rng *rng) {
         V3 L;
         V3 wgt = bsdf_sample(m, N, N, Vv, 0, uu, vv, (i + rnd(rng)) / ngi, &L);
         if (lum(wgt) <= 0) continue;
-        gi = add(gi, vm(wgt, gi_path(Po, r2w(Pk, L), GI_BOUNCES, rng)));
+        gi = add(gi, vm(wgt, gi_path(Po, L, GI_BOUNCES, rng)));
     }
     return mul(gi, 1.0f / ngi);
 }
@@ -388,7 +388,7 @@ static V3 shade_wsurf(const Samp *s, Rng *rng) {
         float w = pwin(c0 + k);
         if (w <= 1e-4f) continue;
         V3 Pk = shear(Q, (float)k);
-        V3 Vv = nrm(sub(EYEP, Pk)), Vw = r2w(Pk, Vv);
+        V3 Vv = nrm(sub(EYEP, Pk)), Vw = Vv;
         Rng r = *rng;
         V3 col = direct(&m, Pk, N, N, N, Vv, Vw, NS_SUN, NS_LIGHT, &r);
         V3 gi = wsurf_bounce(&m, Pk, N, Vv, &r);
@@ -413,7 +413,7 @@ static V3 surface_view(const Samp *s, const Geo *g, V3 Pk, int k, int optic) {
     float shift = eye_shift(s, Pk, k);
     if (optic) {                                        // traced from the sample's own eye
         V3 Vv = nrm(sub(add(EYEP, V(shift * OPT_GAIN, 0, 0)), Pk));
-        return WARP ? w2r(Pk, Vv) : Vv;                 // that eye's ray is a compressed-world ray: make it real
+        return Vv;
     }
     V3 Vv = nrm(sub(EYEP, Pk));                         // the central eye (the squeeze keeps its rays)
     if (dot(g->Ng, Vv) < 0) {
@@ -421,7 +421,6 @@ static V3 surface_view(const Samp *s, const Geo *g, V3 Pk, int k, int optic) {
         // from there, its shadow and sky rays leave from inside the thing and it goes black.  Light it from the eye
         // that does see it (repeats that see it all see it from that side).
         V3 Ve = nrm(sub(add(EYEP, V(shift, 0, 0)), Pk));
-        if (WARP) Ve = w2r(Pk, Ve);
         if (dot(g->Ng, Ve) > 0) return Ve;
     }
     return Vv;

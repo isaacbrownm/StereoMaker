@@ -296,7 +296,7 @@ static void texture_bump(const Geo *g, const TexAt *t, float bump, V3 *N) {
 
 // a material traced for each eye must stay smooth: relief on a mirror would scramble the image it holds
 static int polished_per_eye(const float *M) {
-    return OPTICS && OPTW && M[MAT_OPTIC] >= 0 && M[MAT_ROUGH] < 0.35f
+    return OPTICS && M[MAT_OPTIC] >= 0 && M[MAT_ROUGH] < 0.35f
         && (M[MAT_METAL] > 0.5f || OPTICS >= 2 || M[MAT_OPTIC] > 0);
 }
 
@@ -570,34 +570,3 @@ static V3 mirror_color(const Mir *mr, V3 I, V3 Nw, V3 Lrefl) {
     return add(mul(vm(Lrefl, mr->tint), F), mul(mirror_under(mr), 1 - F));
 }
 
-// ------------------------------------------------------------------------------------------------------------------
-// the real shading normals of a hit (see DEPTH COMPRESSION): Nw is the warped shading normal (after textures and
-// bumps).  Triangles: J^T of the warped normals.  Spheres: the normal of the real sphere the warped one stands for
-// (same centre ray, same outline from the eye), on the same side, plus whatever bump turned Nw away from the plain
-// sphere normal.
-static void real_normals(const Geo *g, V3 Nw, V3 *N, V3 *Ng) {
-    if (!WARP) {
-        *N = Nw;
-        *Ng = g->Ng;
-        return;
-    }
-    if (g->prim < NTRI || g->imp >= 0) {
-        *N = n2r(g->P, Nw);
-        *Ng = n2r(g->P, g->Ng);
-        return;
-    }
-    const float *S = SPH + (g->prim - NTRI) * 4;
-    V3 Cw = shear(V(S[0], S[1], S[2]), (float)g->copy);
-    float fc = wfac(Cw);
-    V3 Cr = unwarp(Cw);
-    float rr = S[3] / fc;
-    V3 dir = nrm(sub(g->P, EYEP));
-    V3 oc = sub(EYEP, Cr);
-    float b = dot(oc, dir);
-    float c = dot(oc, oc) - rr * rr;
-    float disc = sqrtf(maxf(b * b - c, 0.0f));
-    float t = dot(g->Ng, dir) < 0 ? -b - disc : -b + disc;      // the near or the far side, as on the warped sphere
-    V3 ns = nrm(sub(add(EYEP, mul(dir, t)), Cr));
-    *Ng = ns;
-    *N = nrm(add(ns, sub(n2r(g->P, Nw), n2r(g->P, g->N))));    // keep the bump's tilt
-}

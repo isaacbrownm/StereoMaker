@@ -3,17 +3,12 @@
 static V3 EYEP;                     // the cyclopean eye (0, 0, -D), set by st_camera
 
 // depth compression (see DEPTH COMPRESSION, COMPRESSION IN TWO WORLDS)
-static int WARP;                    // the traced world is warped along the eye rays
-static float WG = 1.0f;             // the warp's gamma
+static float WG = 1.0f;             // the global map's gamma (1: none)
 static float WDN = 1.0f;            // the engine depth that keeps its place (dn = D + Z_near)
-static int OPT_WARP;                // per-eye optics under depth compression too (each eye traces the compressed world)
-#define OPTW (!WARP || OPT_WARP)    // per-eye optics are allowed
 static int CW;                      // compression in two worlds
 static __thread int REFL_REAL;      // the water is real and what it shows is met as a curve (refl_curve, bounce.h)
 static __thread int VIS_FIRST;      // the next trace_rad starts in the visible world (CW)
 static __thread int TR_VIS;         // the ray being traced is in the visible world (its filters read the modelled one)
-static float *KH;                   // per primitive: the scale about the eye of a shape-preserving thing (0: none)
-static int NKH;
 
 // sheer and phantom surfaces (see SHEER, PHANTOM)
 static __thread int SHEER_HIT;      // 1 while the eye's own ray is traced: a sheer surface is met as a surface
@@ -98,89 +93,36 @@ static float dapple_at(V3 P) {
 }
 
 // ------------------------------------------------------------------------------------------------------------------
-// DEPTH COMPRESSION.  A world brought in with set_view(depth=gamma) is warped along every line of sight from the eye:
-// a point at engine depth d (= D + Z) moves along its own eye ray to depth d' = dn (d / dn)^gamma, so the flat picture
-// is exactly the same and only the depths (the separations) change.  Everything is traced in the warped world (the
-// world the stereogram shows), but light is computed with the real world's normals and directions: the warp's Jacobian
+// DEPTH COMPRESSION.  The global depth map moves a point at engine depth d (= D + Z) along its own eye ray to depth
+// d' = dn (d / dn)^gamma, so the flat picture is exactly the same and only the depths (the separations) change.  Its
+// Jacobian
 //        J = f (I + (gamma - 1) q e_z^T),    q = (P - eye) / (P - eye).z  (the eye ray through P, scaled to z = 1)
-// so a real direction v becomes J v in the warped world, a warped normal n is the real normal J^T n, and both depend
-// only on the eye ray and gamma.  Dot products are kept exactly (n_real . v_real ~ n_warped . v_warped).
-// With gamma = 1 (no compression) every conversion below is the identity and the engine is unchanged.
+// takes a real direction v to J v; it depends only on the eye ray and gamma.
 
 static inline V3 wq(V3 P) {
     float dz = maxf(P.z - EYEP.z, 1e-3f);
     return V((P.x - EYEP.x) / dz, (P.y - EYEP.y) / dz, 1.0f);
 }
 
-// directions at P: real -> warped (r2w) and back (w2r); normals: warped -> real (n2r) and back (n2w)
-static inline V3 r2w(V3 P, V3 v) {
-    if (!WARP) return v;
-    V3 q = wq(P);
-    return nrm(add(v, mul(q, (WG - 1) * v.z)));
-}
-
-static inline V3 w2r(V3 P, V3 w) {
-    if (!WARP) return w;
-    V3 q = wq(P);
-    return nrm(sub(w, mul(q, (WG - 1) / WG * w.z)));
-}
-
-static inline V3 n2r(V3 P, V3 n) {
-    if (!WARP) return n;
-    V3 q = wq(P);
-    return nrm(V(n.x, n.y, n.z + (WG - 1) * dot(q, n)));
-}
-
-static inline V3 n2w(V3 P, V3 n) {
-    if (!WARP) return n;
-    V3 q = wq(P);
-    return nrm(V(n.x, n.y, n.z - (WG - 1) / WG * dot(q, n)));
-}
-
-// engine depth (D + Z) from the eye: warped -> real, and real -> warped
+// engine depth (D + Z) from the eye: visible -> real, and real -> visible
 static inline float real_depth(float dw) { return WDN * powf(maxf(dw, 1e-3f) / WDN, 1.0f / WG); }
 static inline float vis_depth(float dr) { return WDN * powf(maxf(dr, 1e-3f) / WDN, WG); }
 
-// how much farther from the eye the warped point P is than its real point
-static inline float wfac(V3 P) {
-    if (!WARP) return 1.0f;
-    float dw = maxf(P.z - EYEP.z, 1e-3f);
-    return dw / real_depth(dw);
-}
-
-static inline V3 unwarp(V3 P) {
-    if (!WARP) return P;
-    return add(EYEP, mul(sub(P, EYEP), 1.0f / wfac(P)));
-}
-
-// the real distance between two warped points
-static inline float real_len(V3 a, V3 b) {
-    if (!WARP) return len(sub(b, a));
-    return len(sub(unwarp(b), unwarp(a)));
-}
-
 // COMPRESSION IN TWO WORLDS (CW).  The modelled world (SCN) stays real - true perspective depth - so light, shadows,
-// reflections and refraction are all computed exactly; the eyes trace a compressed copy of it (SCNV: the warp above
-// applied to the canonical scene, which the shear then repeats).  WARP stays 0, so every conversion above is the
-// identity on the modelled world.  Only what depends on the eyes needs the warp:
+// reflections and refraction are all computed exactly; the eyes trace a compressed copy of it (SCNV, built by
+// st_round: the map above applied to the canonical scene, which the shear then repeats).  Only what depends on the eyes
+// needs the map:
 //  * an eye m eye-spacings aside sees canonical point P along a visible ray which, at P, is the real ray from an eye
 //    kc m E aside, kc = gamma rho_real / rho_visible (the warp's Jacobian; rho = depth from the eye);
 //  * reflections the stereo layout follows (water, mirror planes) are found in the visible world, then lit as the
 //    modelled point they hit (VIS_FIRST); the fog's light uses the real point of each visible fog cell.
-// SHAPE-PRESERVING COMPRESSION: a compact thing may instead be scaled about the eye as a whole (KH[prim] = k, the
-// visible thing is eye + k (real - eye)): the central picture is the same, the thing keeps its true proportions (the
-// smooth warp flattens every thing by gamma: the cardboard look), only the gaps between things are compressed.  A
-// similarity keeps directions, so its eye offset is m E / k and no direction needs converting.
-
-static inline float kh_of(int prim) { return (KH && prim >= 0 && prim < NKH) ? KH[prim] : 0.0f; }
-
 // STEREO HOMOLOGIES (round.h).  A map that moves every point along its own eye ray and is affine in separation,
 //        1 / d' = alpha / d + beta        (d: engine depth from the eye; s' - s'_a = alpha (s - s_a)),
 // is a perspective collineation with its centre at the eye: it keeps the central picture, maps lines to lines and
 // planes to planes (a triangle stays a triangle), a sphere to a quadric, and the eye plane d = 0 to itself scaled by
 // 1 / alpha - so an eye m E aside in the visible world is EXACTLY the real eye alpha m E aside, for every point of the
 // thing (its kc is alpha).  It is a stereo rig per thing: alpha times the interaxial, converged on its anchor.  A
-// similarity about the eye (KH) is the case beta = 0.
+// similarity about the eye is the case beta = 0.
 static inline int rh_of(int prim) { return RHA && prim >= 0 && prim < NRH && RHA[prim] > 0; }
 
 // real canonical point -> visible, and back
@@ -198,8 +140,6 @@ static inline V3 rh_inv(int prim, V3 Pv) {
 static inline float cw_kc(int prim, V3 Pr) {
     if (!CW) return 1.0f;
     if (rh_of(prim)) return RHA[prim];
-    float kh = kh_of(prim);
-    if (kh > 0) return 1.0f / kh;
     float dr = maxf(Pr.z - EYEP.z, 1e-3f);
     return WG * dr / vis_depth(dr);
 }

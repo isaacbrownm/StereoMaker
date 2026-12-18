@@ -14,7 +14,6 @@
 // Primitive flags, one byte per primitive (triangles first, then spheres):
 //   ST_F_SHADOW  casts shadows: found by ST_SHADOW traces
 //   ST_F_GLASS   glass: found by ST_GLASS traces
-//   ST_F_EMIT    an emitter (used by the engine only)
 //   ST_F_ALPHA   alpha-tested: every hit is passed to the filter
 //   ST_F_CLIP    clipped to the central repeat: every hit is passed to the filter
 //   ST_F_VARY    exists in some copies only: every hit is passed to the filter, which asks st_current_copy()
@@ -23,7 +22,7 @@
 #ifndef SHEARTRACE_H
 #define SHEARTRACE_H
 
-enum { ST_F_SHADOW = 1, ST_F_GLASS = 2, ST_F_EMIT = 4, ST_F_ALPHA = 8, ST_F_CLIP = 16, ST_F_VARY = 32, ST_F_IMPL = 64 };
+enum { ST_F_SHADOW = 1, ST_F_GLASS = 2, ST_F_ALPHA = 8, ST_F_CLIP = 16, ST_F_VARY = 32, ST_F_IMPL = 64 };
 // trace modes: the closest hit of anything / any shadow caster that blocks the ray / the closest glass
 enum { ST_CLOSEST = 0, ST_SHADOW = 1, ST_GLASS = 2 };
 
@@ -49,11 +48,9 @@ static void st_set_copy_extent(st_scene *s, float c);         // how far the can
 static void st_set_filter(st_scene *s, st_filter_fn f, void *user);
 static void st_set_implicit(st_scene *s, st_implicit_fn f, void *user);
 
-// trace the canonical scene alone
-static int st_trace(const st_scene *s, const float o[3], const float d[3], float tmin, float tmax, int mode, st_hit *h);
-// trace copy n alone (the ray mapped back by T^-n; filters see copy n)
-static int st_trace_copy(const st_scene *s, int n, const float o[3], const float d[3], float tmin, float tmax, int mode,
-                         st_hit *h);
+// trace the canonical scene alone (the core test's reference)
+static inline int st_trace(const st_scene *s, const float o[3], const float d[3], float tmin, float tmax, int mode,
+                           st_hit *h);
 // trace the whole sheared world (every copy the ray crosses, nearest first)
 static int st_world(const st_scene *s, const float o[3], const float d[3], float tmin, float tmax, int mode, st_hit *h);
 // the copy being traced (for filters of primitives that exist in some copies only)
@@ -817,15 +814,9 @@ static int st_trace_as(const st_scene *S, int n, const float o[3], const float d
     return st_trace_scene(S, &r, tmin, &best, mode, h);
 }
 
-static int st_trace(const st_scene *S, const float o[3], const float d[3], float tmin, float tmax, int mode,
-                    st_hit *h) {
+static inline int st_trace(const st_scene *S, const float o[3], const float d[3], float tmin, float tmax, int mode,
+                           st_hit *h) {
     return st_trace_as(S, 0, o, d, tmin, tmax, mode, h);
-}
-
-static int st_trace_copy(const st_scene *S, int n, const float o[3], const float d[3], float tmin, float tmax, int mode,
-                         st_hit *h) {
-    const float oc[3] = {o[0] - n * S->a * o[2], o[1], o[2]}, dc[3] = {d[0] - n * S->a * d[2], d[1], d[2]};
-    return st_trace_as(S, n, oc, dc, tmin, tmax, mode, h);
 }
 
 // ------------------------------------------------------------------------------------------------------------- world

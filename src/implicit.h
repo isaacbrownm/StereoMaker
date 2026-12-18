@@ -532,15 +532,3 @@ void st_field_eval(const float *prog, int n, const float *pts, float *out) {
     IM_MN0 = IM_MN1 = -1;
     for (int i = 0; i < n; i++) out[i] = ie(prog, 0, V(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]), 0);
 }
-
-// tools: relief height samples (for measuring each kind's slope)
-void st_relief_eval(int kind, int oct, int px, int n, const float *pts, float *out) {
-    for (int i = 0; i < n; i++) out[i] = relief_h(V(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]), kind, oct, px);
-}
-
-// tools: implicit object k's field at a list of canonical points (bounds, slices, tests)
-void st_implicit_eval(int k, int n, const float *pts, float *out) {
-    if (k < 0 || k >= NIMP) return;
-    IM_MN0 = IM_MN1 = -1;                                    // (the shading of a copy may have left its morph set)
-    for (int i = 0; i < n; i++) out[i] = ie(IMPP + IMPO[k].off, 0, V(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]), 0);
-}

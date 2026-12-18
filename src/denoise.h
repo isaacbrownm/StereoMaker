@@ -166,40 +166,11 @@ static void remodulate(int W_, int y0, int y1, float *rgb, const float *aux, con
     }
 }
 
-// H_ is not needed (the rows are [y0, y1)); it stays in the signature the Python side calls
-void st_denoise(int W_, int H_, int y0, int y1, float *rgb, const float *sep, const float *aux, int iters,
-                float sig_l, float sig_n, float sig_s) {
-    (void)H_;
-    float *L;
-    unsigned char *ok;
-    denoise_L(W_, y0, y1, sep, aux, iters, sig_l, sig_n, sig_s, &L, &ok);
-    remodulate(W_, y0, y1, rgb, aux, L, ok);
-    free(L);
-    free(ok);
-}
-
 // ------------------------------------------------------------------------------------------------------------------
 // TWIN-SPACE DENOISING.  Every pixel's bounce light is taken from its twin in the central repeat (the same surface
 // point, found by wrapping the pixel into the central repeat at its own separation), so every repeat carries exactly
 // the same cleaned light: identical by construction, not just alike.  Pixels whose twin the central repeat doesn't
-// show (half-occlusions: hidden there behind something nearer) keep their own filtered light.  src (may be 0): another
-// estimate of the demodulated light for columns [bx0, bx1) (a heavier denoiser run on the central repeat alone) that
-// the twins are taken from instead; a pixel left with its own light is then scaled by how much src differs from the
-// plain filter on the nearest pixel of its surface along the row that does have a twin, so the two meet without a step.
-
-// where the twins' light is read
-typedef struct {
-    const float *L;                // the plain filter's light (every column)
-    const float *src;              // the heavier estimate for columns [bx0, bx1), or 0
-    int w, bx0, bx1;
-} DnTwinSrc;
-
-// the light that pixel j lends as a twin: src's where src covers it, else the plain filter's
-static inline const float *dn_twin_light(const DnTwinSrc *T, size_t j) {
-    int x = (int)(j % T->w);
-    if (!T->src || x < T->bx0 || x >= T->bx1) return T->L + j * 3;
-    return T->src + ((size_t)(j / T->w) * (T->bx1 - T->bx0) + j % T->w - T->bx0) * 3;
-}
+// show (half-occlusions: hidden there behind something nearer) keep their own filtered light.
 
 static inline void dn_copy3(float *o, const float *a) {
     for (int c = 0; c < 3; c++) o[c] = a[c];
@@ -208,10 +179,8 @@ static inline void dn_copy3(float *o, const float *a) {
 // Lt: every pixel's light taken from its twin in the central repeat (tw[i] = 1), or its own filtered light where the
 // central repeat doesn't show its twin: the two pixels around the twin must lie on the pixel's surface (the same
 // separation within tol, the same facing).
-static void dn_twins(const DnTwinSrc *T, int h, const float *S, const float *X, const unsigned char *ok, float xc,
+static void dn_twins(const float *L, int Wd, int h, const float *S, const float *X, const unsigned char *ok, float xc,
                      float tol, float *Lt, unsigned char *tw) {
-    int Wd = T->w;
-    const float *L = T->L;
     #pragma omp parallel for schedule(dynamic, 4)
     for (int y = 0; y < h; y++) for (int x = 0; x < Wd; x++) {
         size_t i = (size_t)y * Wd + x;
@@ -223,7 +192,7 @@ static void dn_twins(const DnTwinSrc *T, int h, const float *S, const float *X, 
         u -= floorf(u / s) * s;
         float xt = xc - 0.5f * s + u - 0.5f;                 // the twin, in pixel coordinates (centres at integers)
         if (fabsf(xt - x) < 1e-3f) {                         // the pixel is its own twin
-            dn_copy3(Lt + i * 3, dn_twin_light(T, i));
+            dn_copy3(Lt + i * 3, L + i * 3);
             tw[i] = 1;
             continue;
         }
@@ -241,63 +210,33 @@ static void dn_twins(const DnTwinSrc *T, int h, const float *S, const float *X, 
         }
         size_t j0i = (size_t)y * Wd + j0, j1i = j0i + 1;
         if (v0 && v1) {
-            const float *a = dn_twin_light(T, j0i), *b = dn_twin_light(T, j1i);
+            const float *a = L + j0i * 3, *b = L + j1i * 3;
             for (int c = 0; c < 3; c++) Lt[i * 3 + c] = a[c] + (b[c] - a[c]) * f;
             tw[i] = 1;
         } else if (v0 && f < 0.5f) {
-            dn_copy3(Lt + i * 3, dn_twin_light(T, j0i));
+            dn_copy3(Lt + i * 3, L + j0i * 3);
             tw[i] = 1;
         } else if (v1 && f >= 0.5f) {
-            dn_copy3(Lt + i * 3, dn_twin_light(T, j1i));
+            dn_copy3(Lt + i * 3, L + j1i * 3);
             tw[i] = 1;
         }
     }
 }
 
-// The pixels left with their own light (no twin) are scaled to the level of src: by the ratio src / plain filter on
-// the nearest pixel of the same surface along the row (within 64 pixels) that has a twin.
-static void dn_match_level(const DnTwinSrc *T, int h, const float *S, const float *X, const unsigned char *ok,
-                           float tol, float *Lt, const unsigned char *tw) {
-    int Wd = T->w;
-    const float *L = T->L;
-    #pragma omp parallel for schedule(dynamic, 4)
-    for (int y = 0; y < h; y++) for (int x = 0; x < Wd; x++) {
-        size_t i = (size_t)y * Wd + x;
-        if (!ok[i] || tw[i]) continue;
-        const float *ni = X + i * 9 + 6;
-        for (int d = 1; d <= 64; d++) {
-            int found = -1;
-            for (int sgn = -1; sgn <= 1 && found < 0; sgn += 2) {
-                int xx = x + sgn * d;
-                if (xx < 0 || xx >= Wd) continue;
-                size_t j = (size_t)y * Wd + xx;
-                int same = fabsf(S[j] - S[i]) < tol + 0.02f * d && dn_facing(ni, X + j * 9 + 6) > 0.9f;
-                if (tw[j] && same) found = (int)j;
-            }
-            if (found < 0) continue;
-            for (int c = 0; c < 3; c++) {
-                float r = Lt[found * 3 + c] / maxf(L[found * 3 + c], 1e-6f);
-                Lt[i * 3 + c] = L[i * 3 + c] * clampf(r, 0.5f, 2.0f);
-            }
-            break;
-        }
-    }
-}
-
-void st_denoise_twin(int W_, int H_, int y0, int y1, float *rgb, const float *sep, const float *aux, int iters,
-                     float sig_l, float sig_n, float sig_s, float xc, float tol, const float *src, int bx0, int bx1) {
-    (void)H_;
+// rows [y0, y1) of a W_-wide render (st_render_aux, with aux): iters a-trous passes with the luminance, normal and
+// separation weights sig_l, sig_n, sig_s, then each pixel's twin in the repeat centred on column xc (the same
+// separation within tol)
+void st_denoise_twin(int W_, int y0, int y1, float *rgb, const float *sep, const float *aux, int iters, float sig_l,
+                     float sig_n, float sig_s, float xc, float tol) {
     float *L;
     unsigned char *ok;
     denoise_L(W_, y0, y1, sep, aux, iters, sig_l, sig_n, sig_s, &L, &ok);
     int h = y1 - y0;
     size_t n = (size_t)W_ * h;
     const float *S = sep + (size_t)y0 * W_, *X = aux + (size_t)y0 * W_ * 9;
-    DnTwinSrc T = {L, src, W_, bx0, bx1};
     float *Lt = malloc(sizeof(float) * 3 * n);
     unsigned char *tw = calloc(n, 1);
-    dn_twins(&T, h, S, X, ok, xc, tol, Lt, tw);
-    if (src) dn_match_level(&T, h, S, X, ok, tol, Lt, tw);
+    dn_twins(L, W_, h, S, X, ok, xc, tol, Lt, tw);
     remodulate(W_, y0, y1, rgb, aux, Lt, ok);
     free(L);
     free(ok);

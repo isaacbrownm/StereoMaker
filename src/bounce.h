@@ -131,7 +131,7 @@ static inline void world_dice(Rng *wl, const Geo *g, V3 P, int depth) {
 // fon: the ray carries the footprint f0 (width at o), sp (spread)
 static V3 shade_hit(V3 o, V3 d, Hit h, int vf, int fon, float f0, float sp, int depth, Rng *rng) {
     V3 P = add(o, mul(d, h.t));
-    V3 Vin = vf ? (kh_of(h.prim) > 0 ? mul(d, -1) : cw_dir_real(P, mul(d, -1))) : w2r(P, mul(d, -1));
+    V3 Vin = vf ? cw_dir_real(P, mul(d, -1)) : mul(d, -1);
     if (vf && rh_of(h.prim)) Vin = rh_dir_real(h.prim, P, mul(d, -1));
     if (vf) P = model_point(h.prim, &h.u, &h.v, h.copy, P);        // lit as the modelled point it shows
     Geo g;
@@ -219,7 +219,7 @@ static V3 trace_rad(V3 o, V3 d, int depth, Rng *rng, float *tout) {
         if (tout) *tout = h.t;
         return shade_hit(o, d, h, vf, fon, f0, sp, depth, rng);
     }
-    V3 dr = vf && !cv ? cw_dir_real(o, d) : w2r(o, d);
+    V3 dr = vf && !cv ? cw_dir_real(o, d) : d;
     if (fon && fabsf(sp) * D > 2.5f) return sky_dirx(dr, depth <= 2, 0, 1);    // a minified sky: its clouds' mean
     return sky_dir(dr, depth <= 2);         // includes the water's mirror of the sky for rays heading down
 }
@@ -235,7 +235,7 @@ static int emitter_backed(V3 P) {
         const float *L = light_at(all ? q : ids[q]);
         V3 Lp = light_pos(L);
         V3 Lc = light_copy(L, roundf((P.x - Lp.x) / (A * Lp.z)));
-        if (real_len(P, Lc) < 8 * L[LIGHT_RADIUS]) return 1;
+        if (len(sub(Lc, P)) < 8 * L[LIGHT_RADIUS]) return 1;
     }
     return 0;
 }
@@ -286,12 +286,12 @@ static void path_water(Path *p, float tw) {
 // the path meets glass at P: it reflects or refracts, picked by Fresnel
 static void path_glass(Path *p, const MatS *m, V3 P, V3 N, V3 Ng, V3 Vv, float e, Rng *rng) {
     GlassHit s = glass_meet(mul(Vv, -1), N, Ng, band_ior(m));
-    V3 nw = n2w(P, s.n);
+    V3 nw = s.n;
     if (rnd(rng) < s.F) {
-        p->d = r2w(P, refl(s.I, s.n));
+        p->d = refl(s.I, s.n);
         p->o = add(P, mul(nw, e));
     } else {
-        p->d = r2w(P, refract_dir(s.I, s.n, s.eta, s.ci, s.k));
+        p->d = refract_dir(s.I, s.n, s.eta, s.ci, s.k);
         p->o = add(P, mul(nw, -e));
         p->inside = s.entering;
         p->absorb = m->absorb;
@@ -305,7 +305,7 @@ static void path_mirror(Path *p, int mat, V3 P, V3 N, V3 Ngw, V3 Vv, float e) {
     p->Ls = add(p->Ls, vm(p->thr, mul(mirror_under(&mr), 1 - F)));
     p->thr = vm(p->thr, mul(mr.tint, F));
     p->o = add(P, mul(Ngw, e));
-    p->d = r2w(P, refl(mul(Vv, -1), N));
+    p->d = refl(mul(Vv, -1), N);
     p->inside = 0;
 }
 
@@ -331,15 +331,15 @@ static V3 gi_path(V3 o, V3 d, int maxb, Rng *rng) {
                 maxb += (b < 8);
                 continue;
             }
-            p.Ls = add(p.Ls, vm(p.thr, sky_dirx(w2r(p.o, p.d), 0, 0, 1)));  // the sky (or farther than AO_RANGE)
+            p.Ls = add(p.Ls, vm(p.thr, sky_dirx(p.d, 0, 0, 1)));  // the sky (or farther than AO_RANGE)
             break;
         }
 
         V3 P = add(p.o, mul(p.d, h.t));
-        if (p.inside) p.thr = vm(p.thr, beer(p.absorb, WARP ? real_len(p.o, P) : h.t));
+        if (p.inside) p.thr = vm(p.thr, beer(p.absorb, h.t));
         Geo g;
         hit_geo(h.prim, h.u, h.v, h.copy, P, &g);
-        V3 Vw = mul(p.d, -1), Vv = w2r(P, Vw);
+        V3 Vw = mul(p.d, -1), Vv = Vw;
         MatS m;
         V3 Nw;
         mat_eval(g.mat, &g, &m, &Nw, Vw);
@@ -347,8 +347,7 @@ static V3 gi_path(V3 o, V3 d, int maxb, Rng *rng) {
             if (!emitter_backed(P)) p.Ls = add(p.Ls, vm(p.thr, m.emis));
             break;
         }
-        V3 N, Ng;
-        real_normals(&g, Nw, &N, &Ng);
+        V3 N = Nw, Ng = g.Ng;
         V3 Ngw = g.Ng;
         float e = eps_at(P);
         if (m.type == MT_GLASS) {
@@ -372,7 +371,7 @@ static V3 gi_path(V3 o, V3 d, int maxb, Rng *rng) {
         if (lum(wgt) <= 0) break;
         p.thr = vm(p.thr, wgt);
         p.o = add(P, mul(Ngw, e));
-        p.d = r2w(P, L);
+        p.d = L;
         p.inside = 0;
     }
     return clamp_lum(p.Ls, GI_CLAMP);                                  // the rare stray bright path
@@ -448,19 +447,17 @@ static V3 glass_Fc(const MatS *m, const GlassHit *s) {
 
 // DISPERSION: red, green and blue each take their own path through the glass (index - d/2, index, + d/2), and so does
 // each eye: the colours of a prism or a cut stone lie at their own depths.  Adds each band's light to *out.
-static void glass_dispersed(V3 *out, const MatS *m, const GlassHit *s, V3 P, V3 Pt, V3 Fc, Foot ft, int depth,
-                            Rng *rng) {
+static void glass_dispersed(V3 *out, const MatS *m, const GlassHit *s, V3 Pt, V3 Fc, Foot ft, int depth, Rng *rng) {
     IOR_SPLIT = 1;
     for (int ch = 0; ch < 3; ch++) {
         IOR_SHIFT = (ch - 1) * 0.5f * m->disp;
         float ior = m->ior + IOR_SHIFT, et = s->entering ? 1.0f / ior : ior, kk = 1 - et * et * (1 - s->ci * s->ci);
         if (kk < 0) continue;
-        V3 tdw = r2w(P, nrm(add(mul(s->I, et), mul(s->n, et * s->ci - sqrtf(kk)))));    // refract_dir, written out
+        V3 tdw = nrm(add(mul(s->I, et), mul(s->n, et * s->ci - sqrtf(kk))));    // refract_dir, written out
         foot_launch(ft.w, ft.sp);
         Rng r3 = *rng;                                       // every band rolls the same dice
         float tt;
         V3 tc = trace_rad(Pt, tdw, depth + 1, &r3, &tt);
-        if (WARP && tt < 1e29f) tt = real_len(Pt, add(Pt, mul(tdw, tt)));     // absorbed over the real length
         if (s->entering && tt < 1e29f) tc = vm(tc, beer(m->absorb, tt));
         if (ch == 0) out->x += tc.x * (1 - Fc.x);
         else if (ch == 1) out->y += tc.y * (1 - Fc.y);
@@ -477,7 +474,7 @@ static void add_sun_glint(V3 *out, V3 P, V3 Pr, V3 n, V3 Vv, float F) {
         V3 Hh = nrm(add(Vv, SUN_D));
         float a2 = 0.0004f;
         float spec = D_ggx(maxf(dot(n, Hh), 0), a2) * 0.25f * F;
-        if (lum(shadow(Pr, r2w(P, SUN_D), 1e9f)) > 0) {
+        if (lum(shadow(Pr, SUN_D, 1e9f)) > 0) {
             *out = add(*out, mul(SUN_C, minf(spec * nl, 40.0f) * dapple_at(P)));
         }
     }
@@ -492,7 +489,7 @@ __attribute__((noinline)) static V3 shade_glass(const Geo *g, const MatS *m, V3 
     GlassHit s = glass_meet(mul(Vv, -1), N, Ng, band_ior(m));
     if (depth > 7) return sky_irr(s.n);
     float e = eps_at(P);
-    V3 nw = n2w(P, s.n);
+    V3 nw = s.n;
     V3 Pr = add(P, mul(nw, e)), Pt = add(P, mul(nw, -e));
 
     // the footprints: the face's curvature, as the ray meets it, focuses the reflected and the refracted bundle
@@ -502,24 +499,22 @@ __attribute__((noinline)) static V3 shade_glass(const Geo *g, const MatS *m, V3 
     Foot ft = { f.w, f.sp * s.eta - kap * fh * (1 - s.eta) };
 
     foot_launch(fr.w, fr.sp);
-    V3 rdw = r2w(P, refl(s.I, s.n));
+    V3 rdw = refl(s.I, s.n);
     float tr;
     V3 rc = trace_rad(Pr, rdw, depth + 1, rng, &tr);
     if (!s.entering && tr < 1e29f) {                   // reflected inside: it crosses the glass, tinted as it goes
-        if (WARP) tr = real_len(Pr, add(Pr, mul(rdw, tr)));
         rc = vm(rc, beer(m->absorb, tr));
     }
     V3 Fc = glass_Fc(m, &s);
     V3 out = vm(rc, Fc);
     if (s.k >= 0 && m->disp > 0 && !IOR_SPLIT && depth == 0) {
-        glass_dispersed(&out, m, &s, P, Pt, Fc, ft, depth, rng);
+        glass_dispersed(&out, m, &s, Pt, Fc, ft, depth, rng);
     } else if (s.k >= 0) {
         // the refracted ray, absorbed on its way through when entering
-        V3 tdw = r2w(P, refract_dir(s.I, s.n, s.eta, s.ci, s.k));
+        V3 tdw = refract_dir(s.I, s.n, s.eta, s.ci, s.k);
         foot_launch(ft.w, ft.sp);
         float tt;
         V3 tc = trace_rad(Pt, tdw, depth + 1, rng, &tt);
-        if (WARP && tt < 1e29f) tt = real_len(Pt, add(Pt, mul(tdw, tt)));
         if (s.entering && tt < 1e29f) tc = vm(tc, beer(m->absorb, tt));
         out = add(out, vm(tc, sub(V(1, 1, 1), Fc)));
     }
@@ -539,7 +534,7 @@ static V3 shade_mirror_mat(const Geo *g, const MatS *m, V3 N, V3 Ngw, V3 Vv, flo
     float F = mirror_F(&mr, Vv, N);
     Foot f = foot_here(P, depth);
     foot_launch(f.w, f.sp + 2 * ksgn * g->curv * f.w);
-    V3 L = trace_rad(add(P, mul(Ngw, eps_at(P))), r2w(P, refl(mul(Vv, -1), N)), depth + 1, rng, 0);
+    V3 L = trace_rad(add(P, mul(Ngw, eps_at(P))), refl(mul(Vv, -1), N), depth + 1, rng, 0);
     return add(add(mul(vm(L, mr.tint), F), mul(under, 1 - F)), m->emis);
 }
 
@@ -566,12 +561,11 @@ static inline int bounce_rays(int depth) {
 // An opaque surface's stages stay inline here: split into functions, they compile to differently rounded arithmetic
 // (see BIT-EXACT OUTPUT at shade_glass).
 static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng) {
-    V3 P = g->P, Vw = r2w(P, Vv);
+    V3 P = g->P, Vw = Vv;
     MatS m;
     V3 Nw;
     mat_eval(g->mat, g, &m, &Nw, Vw);
-    V3 N, Ng;
-    real_normals(g, Nw, &N, &Ng);
+    V3 N = Nw, Ng = g->Ng;
     V3 Ngw = g->Ng;
     if (depth == 0) {
         AUX_IND = V(0, 0, 0);
@@ -615,7 +609,7 @@ static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng) {
             V3 L;
             V3 wgt = bsdf_sample(&m, N, Ng, Vv, !gloss_traced, u, v, (i + rnd(rng)) / ngi, &L);
             if (lum(wgt) <= 0) continue;
-            gi = add(gi, vm(wgt, gi_path(Po, r2w(P, L), maxb, rng)));
+            gi = add(gi, vm(wgt, gi_path(Po, L, maxb, rng)));
         }
         gi = mul(gi, 1.0f / ngi);
         V3 Fv = F_sch(mat_F0(&m), maxf(dot(N, Vv), 1e-3f));
@@ -644,7 +638,7 @@ static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng) {
         basis(N, &t, &b);
         float a = maxf(m.rough * m.rough, 0.001f);
         float o1 = rnd(rng), o2 = rnd(rng);
-        int eyed = OPTICS && OPTW && (depth > 0 ? FOOT_SEC : 1) && WL_DICE;
+        int eyed = OPTICS && (depth > 0 ? FOOT_SEC : 1) && WL_DICE;
         int perfect = eyed && m.rough <= 0.05f;
         if (perfect) {
             ng = 1;
@@ -668,7 +662,7 @@ static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng) {
             SKIP_EMIT_T = m.rough > 0.15f;
             Foot f = foot_here(P, depth);
             foot_launch(f.w, f.sp + 2 * ksgn * g->curv * f.w / maxf(dot(N, Vv), 0.2f) + 0.5f * a);    // a: lobe width
-            V3 L = trace_rad(Po, r2w(P, rd), depth + 1, rng, 0);
+            V3 L = trace_rad(Po, rd, depth + 1, rng, 0);
             SKIP_EMIT_T = keep;
             acc = add(acc, vm(F, clamp_lum(L, 4.0f)));                   // clamp the rare stray highlight
         }

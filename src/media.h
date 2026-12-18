@@ -230,7 +230,7 @@ static float fog_sun_phase(float mu, float tau) {
 static V3 fog_sun_light(V3 P, V3 Pm, V3 vr) {
     if (lum(SUN_C) <= 0) return V(0, 0, 0);
     float mu = dot(vr, SUN_D);
-    V3 sd = CW ? cw_dir_vis(P, SUN_D) : r2w(P, SUN_D);
+    V3 sd = CW ? cw_dir_vis(P, SUN_D) : SUN_D;
     V3 tr = shadow_geo(Pm, CW ? SUN_D : sd, 1e9f);
     int self_shadow = FOGP[FOG_SELF_SHADOW] > 0 && (tr.x + tr.y + tr.z) > 0;
     float tau = self_shadow ? medium_tau(P, sd, FOGP[FOG_SHADOW_LEN], 12) : 0;
@@ -238,11 +238,9 @@ static V3 fog_sun_light(V3 P, V3 Pm, V3 vr) {
 }
 
 // The copies [k0, k1] of lamp L whose range may reach P: a lamp reaching many repeats keeps its 11 copies nearest to P.
-static void fog_lamp_copies(const float *L, V3 P, V3 Pm, int *k0, int *k1) {
+static void fog_lamp_copies(const float *L, V3 Pm, int *k0, int *k1) {
     V3 Lp = light_pos(L);
-    float range = L[LIGHT_RANGE];
-    float rw = WARP ? range * 1.5f * maxf(wfac(P), wfac(Lp)) : range;
-    copies_within(Pm.x - Lp.x, rw, Lp.z, k0, k1);
+    copies_within(Pm.x - Lp.x, L[LIGHT_RANGE], Lp.z, k0, k1);
     if (*k1 - *k0 > 10) {
         int mid = (int)floorf((Pm.x - Lp.x) / (A * Lp.z) + 0.5f);
         *k0 = mid - 5;
@@ -252,7 +250,7 @@ static void fog_lamp_copies(const float *L, V3 P, V3 Pm, int *k0, int *k1) {
 
 // Lamp light scattered toward vr at P, added to acc: every copy of every lamp in range, faded out toward the edge of
 // its range, with a phase softened toward isotropic.
-static V3 fog_lamp_light(V3 acc, V3 P, V3 Pm, V3 vr) {
+static V3 fog_lamp_light(V3 acc, V3 Pm, V3 vr) {
     float g = FOGP[FOG_G];
     int nl, all;
     const int *ids = lights_near(Pm, &nl, &all);
@@ -260,17 +258,16 @@ static V3 fog_lamp_light(V3 acc, V3 P, V3 Pm, V3 vr) {
         const float *L = light_at(all ? i : ids[i]);
         float radius = L[LIGHT_RADIUS], range = L[LIGHT_RANGE];
         int k0, k1;
-        fog_lamp_copies(L, P, Pm, &k0, &k1);
+        fog_lamp_copies(L, Pm, &k0, &k1);
         for (int q = k0; q <= k1; q++) {
             V3 Lc = light_copy(L, (float)q);
-            V3 dl = WARP ? sub(unwarp(Lc), unwarp(P)) : sub(Lc, Pm);
+            V3 dl = sub(Lc, Pm);
             float dist = len(dl);
             if (dist > range) continue;
             V3 dn = mul(dl, 1.0f / dist);
             float ph = hg(g, dot(vr, dn)) * 0.6f + 0.4f / (4 * PI);
             float win = light_win(L, dist);
-            V3 tr = WARP ? shadow(P, nrm(sub(Lc, P)), len(sub(Lc, P)) - radius * wfac(Lc) * 1.01f)
-                         : shadow(Pm, dn, dist - radius * 1.01f);
+            V3 tr = shadow(Pm, dn, dist - radius * 1.01f);
             acc = add(acc, mul(vm(light_col(L), tr), ph * win / maxf(dist * dist, 4 * radius * radius)));
         }
     }
@@ -342,7 +339,7 @@ static void fog_cell(float c, float y, float s, float *out) {
             Ls = fog_sun_light(P, Pm, vr);
             float tau_up = 0;
             if (FOGP[FOG_SELF_SHADOW] > 0) tau_up = medium_tau(P, V(0, -1, 0), FOGP[FOG_SHADOW_LEN] * 0.5f, 6);
-            Ls = fog_lamp_light(Ls, P, Pm, vr);
+            Ls = fog_lamp_light(Ls, Pm, vr);
             Ls = fog_sky_light(Ls, vdir, tau_up);
             Ls = add(vm(vm(Ls, tint), mul(scat, Fw)), vm(emis, mul(tint, Fw)));
         }
@@ -374,7 +371,7 @@ static void fog_step(int k, int ns, float s0, float s1, float *K) {
         i0 = 0;
         ts = 0;
     }
-    K[0] = (WARP || CW) ? real_depth(D + zof(sb)) - real_depth(D + zof(sa)) : zof(sb) - zof(sa);
+    K[0] = CW ? real_depth(D + zof(sb)) - real_depth(D + zof(sa)) : zof(sb) - zof(sa);
     K[1] = 1.0f / sm;
     K[2] = (float)i0;
     K[3] = ts;
