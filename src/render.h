@@ -352,15 +352,23 @@ static __attribute__((noinline)) int cw_unbury_takes(const Hit *h, const Hit *g,
     float zh = cw_carry(h->prim, shear(add(Ec, mul(dn, L)), (float)-h->copy), 1).z - EYEP.z;
     return zg > UNBURY_NEAR * zh;
 }
-static V3 cw_unbury(Hit *h, V3 Pm) {
+// d: the visible ray the eyes see h along
+static V3 cw_unbury(Hit *h, V3 Pm, V3 d) {
     V3 Ec = shear(EYEP, (float)h->copy);
     V3 dv = sub(Pm, Ec);
     float L = len(dv);
     if (!(L > 0)) return Pm;
     V3 dn = mul(dv, 1.0f / L);
-    Hit g;
+    Hit g, k;
     if (!trace(SCN, Ec, dn, 0, L * (1 - 1e-4f), ST_CLOSEST, &g)) return Pm;
     if (!cw_unbury_takes(h, &g, Ec, dn, L)) return Pm;
+    // A rounded thing takes the place of what is seen only where it is sunk there: in the visible world too it lies
+    // just behind that point.  Beside it, the ground that a copy's eye cannot see past it in the modelled world (the
+    // homology gives it more relief than it has) is ground all the same, and lit as such.
+    if (rh_of(g.prim) && prim_obj(g.prim) != prim_obj(h->prim) &&
+        (!trace(eye_scene(), EYEP, d, h->t * 1.00002f + 1e-3f, h->t + 4 * (L - g.t) + 1e-2f, ST_CLOSEST, &k) ||
+         prim_obj(k.prim) != prim_obj(g.prim)))
+        return Pm;
     *h = g;
     return add(Ec, mul(dn, g.t));
 }
@@ -368,7 +376,7 @@ static void see_surface(Samp *s, V3 d, Hit *h) {
     V3 P = add(EYEP, mul(d, h->t));                         // what the eyes see (two worlds: the edited depth)
     V3 Pm = model_point(h->prim, &h->u, &h->v, h->copy, P); // what is lit (two worlds: the modelled point)
     int ob = prim_obj(h->prim);                             // what the eyes see (cw_unbury may light another)
-    if (CW && SCNV) Pm = cw_unbury(h, Pm);
+    if (CW && SCNV) Pm = cw_unbury(h, Pm, d);
     s->kind = SK_SURF;
     s->hit = prim_pt(h, Pm);
     s->obj = ob;
