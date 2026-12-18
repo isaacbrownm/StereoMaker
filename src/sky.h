@@ -732,6 +732,15 @@ static void irr_init(void) {
     }
 }
 
+// The table depends on the sky, the panorama, the sun and the water, which may be set in any order: each marks it
+// stale, and it is made again before it is read (a render, the fog grid).
+static int IRR_STALE = 1;
+static void irr_fresh(void) {
+    if (!IRR_STALE) return;
+    irr_init();
+    IRR_STALE = 0;
+}
+
 static V3 sky_irr(V3 n) {            // mean radiance of the unoccluded sky seen by a cosine lobe around n
     float th = acosf(clampf(n.y, -1, 1)), ph = atan2f(n.z, n.x);
     if (ph < 0) ph += 2 * PI;

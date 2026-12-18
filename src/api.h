@@ -400,13 +400,13 @@ void st_sun(const float *dir, float ang_radius, const float *col) {
     SUN_COS = cosf(ang_radius);
     SUN_TAN = tanf(ang_radius);
     SUN_C = V(col[0], col[1], col[2]);
+    IRR_STALE = 1;
 }
 
 // the procedural sky: 64 floats (the SKY_ slots in scene.h)
 void st_sky(const float *p) {
     memcpy(SKYP, p, sizeof(float) * 64);
-    irr_init();
-    CL_HC = cloud_deck_height();
+    IRR_STALE = 1;
 }
 
 // ENV_LR: the panorama averaged down to ENV_LW x ENV_LH, weighting each pixel by its solid angle
@@ -440,6 +440,7 @@ void st_env(int w, int h, const unsigned char *rgbe, float rot, float strength, 
     free(ENVPX);
     ENVPX = 0;
     ENV = 0;
+    IRR_STALE = 1;
     if (!rgbe || w <= 0 || h <= 0) return;
     ENVPX = malloc((size_t)w * h * 4);
     memcpy(ENVPX, rgbe, (size_t)w * h * 4);
@@ -467,6 +468,7 @@ void st_lights(int n, const float *l) {
 void st_water(int on, float y, const float *p) {
     WATER = on;
     WY = y;
+    IRR_STALE = 1;
     memcpy(WP, p, sizeof(float) * 48);
     RD_STALE = 1;
 }
@@ -753,6 +755,8 @@ static void round_auto(void);
 void st_render_aux(int y0, int y1, int OSX, int OSY, float *rgb, float *sep, float *aux, long *stats) {
     ST_SHADED = ST_REUSED = ST_MISS = ST_CACHED = 0;
     mats_check();
+    irr_fresh();
+    CL_HC = cloud_deck_height();                       // (it depends on the camera as well as the sky)
     round_auto();
     if (LG_DIRTY) lgrid_build();
     #pragma omp parallel

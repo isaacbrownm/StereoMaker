@@ -383,6 +383,7 @@ static void fog_step(int k, int ns, float s0, float s1, float *K) {
 // (st_round by default, building the visible world at the render, builds this grid again on it: round_auto)
 void st_fog_grid(int nc, int ny, int ns, float s0, float s1) {
     if (LG_DIRTY) lgrid_build();
+    irr_fresh();
     free(FG);
     FG_NC = nc;
     FG_NY = ny;
