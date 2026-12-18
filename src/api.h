@@ -5,6 +5,7 @@
 // per-pixel buffers the caller owns, written by st_render_aux next to rgb and sep (0: not wanted)
 static float *VARBUF;      // how much its samples see what differs per copy (samp_var_weight)
 static float *SEP2BUF;     // the separation of its other layer, where a sheer shows two (else its own)
+static float *DEPTHBUF;    // 3 per pixel: mean ln(modelled depth D + z) of its surface samples, their share, the object
 
 // ------------------------------------------------------------------------------------------------------------------
 // CAMERA AND SCENE
@@ -53,6 +54,11 @@ static void visible_free(void) {
     TVV = 0;
     free(SPHV);
     SPHV = 0;
+    free(RHA);
+    free(RHB);
+    RHA = RHB = 0;
+    NRH = 0;
+    RH_SPH = 0;
 }
 
 static void tangents_free(void) {
@@ -201,6 +207,8 @@ int st_geometry(int ntri, const float *tri, const float *tnrm, const int *tmat, 
     return st_nodes(SCN);
 }
 
+static int visible_build(const float *tri, const unsigned char *flags);
+
 // TWO WORLDS: the triangles the eyes see (same count and order as st_geometry's, absolute corners, 9 floats each), and
 // optionally the spheres (same count); ntri = 0 goes back to one world.  Call after st_geometry (and st_implicits).
 // The slab and copy extent cover both worlds.  Returns the number of BVH nodes, or -1 on a count mismatch.
@@ -212,6 +220,12 @@ int st_visible_geometry(int ntri, const float *tri, int nsph, const float *sph) 
         SPHV = malloc(sizeof(float) * 4 * (size_t)nsph);
         memcpy(SPHV, sph, sizeof(float) * 4 * (size_t)nsph);
     }
+    return visible_build(tri, PF);
+}
+
+// the visible world from its absolute triangle corners (TVV is made here) and SPHV (if set); flags: per primitive
+static int visible_build(const float *tri, const unsigned char *flags) {
+    int ntri = NTRI;
     TVV = malloc(sizeof(float) * 9 * ((size_t)ntri + 1));
     float bmn[3], bmx[3], cext = CEXT;
     for (int a = 0; a < 3; a++) {
@@ -237,7 +251,7 @@ int st_visible_geometry(int ntri, const float *tri, int nsph, const float *sph) 
         cext = maxf(cext, (fabsf(c[0]) + c[3]) / (A * maxf(c[2] - c[3], 1.0f)) + 0.02f);
     }
     bmn[2] = slab_near(bmn[2]);
-    SCNV = st_build(NTRI, TVV, NSPH, SPHV ? SPHV : SPH, PF);
+    SCNV = st_build(NTRI, TVV, NSPH, SPHV ? SPHV : SPH, flags);
     world_setup(SCNV, bmn, bmx, cext);
     implicit_attach();
     return st_nodes(SCNV);
@@ -557,6 +571,9 @@ void st_set_optics(int on, float gain) { OPTICS = on; OPT_GAIN = gain; }
 
 void st_set_varbuf(float *buf) { VARBUF = buf; }
 void st_set_sep2buf(float *buf) { SEP2BUF = buf; }
+// per pixel (3 floats): the mean log of the modelled depth (D + z) of the surfaces its samples see, the share of its
+// samples that see a surface, and their object (-1: none or several).  For measuring roundness (test/roundmeter.py).
+void st_set_depthbuf(float *buf) { DEPTHBUF = buf; }
 
 // A sample's VARBUF weight: 1000 where every repeat must keep its own view (optics, a sheer's two depths, lustre),
 // 1 where it sees something that differs per copy, else 0.
@@ -587,6 +604,8 @@ typedef struct {
     float *SL, *FT;
     V3 *acc, *xacc;
     float *sacc, *vacc, *s2acc;
+    float *dacc, *dn;
+    int *dobj;
 } RenderBufs;
 
 static void render_bufs_alloc(RenderBufs *b, int OSX) {
@@ -607,6 +626,9 @@ static void render_bufs_alloc(RenderBufs *b, int OSX) {
     b->sacc = malloc(sizeof(float) * W);
     b->vacc = calloc((size_t)W, sizeof(float));
     b->s2acc = calloc((size_t)W, sizeof(float));
+    b->dacc = calloc((size_t)W, sizeof(float));
+    b->dn = calloc((size_t)W, sizeof(float));
+    b->dobj = calloc((size_t)W, sizeof(int));
 }
 
 static void render_bufs_free(RenderBufs *b) {
@@ -627,6 +649,9 @@ static void render_bufs_free(RenderBufs *b) {
     free(b->sacc);
     free(b->vacc);
     free(b->s2acc);
+    free(b->dacc);
+    free(b->dn);
+    free(b->dobj);
 }
 
 static void pix_sums_clear(RenderBufs *b) {
@@ -634,6 +659,8 @@ static void pix_sums_clear(RenderBufs *b) {
         b->acc[x] = V(0, 0, 0);
         b->xacc[3 * x] = b->xacc[3 * x + 1] = b->xacc[3 * x + 2] = V(0, 0, 0);
         b->sacc[x] = b->vacc[x] = b->s2acc[x] = 0;
+        b->dacc[x] = b->dn[x] = 0;
+        b->dobj[x] = -3;
     }
 }
 
@@ -651,6 +678,11 @@ static void pix_sum_sample(RenderBufs *b, int i, int OSX, int with_aux) {
     int x = i / OSX;
     if (SEP2BUF) b->s2acc[x] += samp_sep2(&b->S[i], &b->SB[i]);
     if (VARBUF) b->vacc[x] += samp_var_weight(&b->S[i], &b->SB[i]);
+    if (DEPTHBUF && b->S[i].kind == SK_SURF) {
+        b->dacc[x] += logf(maxf(b->S[i].hit.P.z + D, 1e-3f));
+        b->dn[x] += 1;
+        b->dobj[x] = b->dobj[x] == -3 || b->dobj[x] == b->S[i].obj ? b->S[i].obj : -1;
+    }
     if (AA_EDGE > 0 && b->edge[x]) {
         if (i % OSX == 0) pix_sum_add(b, x, &b->ec[x], b->es[x], with_aux);
         return;
@@ -668,6 +700,11 @@ static void pix_sums_write(const RenderBufs *b, int y, float k, float *rgb, floa
         sep[p] = b->sacc[x] * k;
         if (VARBUF) VARBUF[p] = b->vacc[x] * k;
         if (SEP2BUF) SEP2BUF[p] = b->s2acc[x] * k;
+        if (DEPTHBUF) {
+            DEPTHBUF[p * 3] = b->dn[x] > 0 ? b->dacc[x] / b->dn[x] : 0;
+            DEPTHBUF[p * 3 + 1] = b->dn[x] * k;
+            DEPTHBUF[p * 3 + 2] = b->dobj[x] < 0 ? -1.0f : (float)b->dobj[x];
+        }
         if (!aux) continue;
         const V3 *xa = b->xacc + 3 * x;
         float *o = aux + p * 9;

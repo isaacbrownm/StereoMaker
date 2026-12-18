@@ -43,6 +43,7 @@
 //   render.h      what each eye sample sees, light shared between repeats, highlights, edges: one sample row
 //   caustics.h    a photon map of sunlight through glass and off mirrors
 //   api.h         the exported st_* functions (ctypes)
+//   round.h       roundness: a stereo homology per compact thing, so it looks as round as it is
 //   denoise.h     the bounce-light denoiser, in twin space
 
 #include <math.h>
@@ -68,4 +69,5 @@
 #include "render.h"
 #include "caustics.h"
 #include "api.h"
+#include "round.h"
 #include "denoise.h"

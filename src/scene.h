@@ -279,6 +279,27 @@ static float *TVV;              // the visible triangles (v0, e1, e2)
 static float *SPHV;             // the visible spheres, when they differ from the modelled ones (CW)
 static int HAS_GLASS;
 
+// STEREO HOMOLOGIES (round.h): per primitive, the map from the modelled to the visible world that keeps every eye ray
+// and is affine in separation, s' = s'_a + alpha (s - s_a).  In engine depth d (from the eye):
+// 1 / d' = alpha / d + beta.
+static float *RHA, *RHB;        // per primitive alpha and beta (RHA[p] = 0: not mapped by a homology)
+static int NRH;                 // their length (NPRIM when set)
+static int RH_SPH;              // some sphere is mapped: the visible world meets its spheres through rh_sph_hit
+
+// st_round parameters (RD_ slots): the perceptual model of roundness and the limits that keep the picture easy to fuse
+enum {
+    RD_ON = 0,              // 1: build the visible world with a homology per compact thing
+    RD_TARGET = 1,          // the perceived roundness aimed at (1: true shape)
+    RD_C = 2,               // perceived distance: Dh = D0^(1 - c - a) D^a d^c (d the vergence distance), the exponents
+    RD_A = 3,               //   c (vergence) and a (the screen's pull), Johnston 1991, Watt et al. 2005
+    RD_D0 = 4,              // D0, the distance seen true (abathic), in viewing distances
+    RD_GMAX = 5,            // the largest disparity gradient over most of a thing (its 90th percentile)
+    RD_SMAX = 6,            // the largest separation, in eye spacings
+    RD_GAP = 7,             // the share of the gap between two things in line that must stay open
+    RD_COMPACT = 8,         // a thing is compact (gets its own homology) when its depth span / its nearest depth < this
+    RD_NSLOT = 16
+};
+
 static inline int prim_mat(int p) { return p < NTRI ? TM[p] : SM[p - NTRI]; }
 static inline int prim_obj(int p) { return p < NTRI ? TO[p] : SO[p - NTRI]; }
 static inline V3 slot3(const float *p, int slot) { return V(p[slot], p[slot + 1], p[slot + 2]); }

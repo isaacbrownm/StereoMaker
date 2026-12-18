@@ -33,6 +33,8 @@ st_quality
 st_relief_eval
 st_render
 st_render_aux
+st_round
+st_set_depthbuf
 st_set_drift
 st_set_footprints
 st_set_light_objects

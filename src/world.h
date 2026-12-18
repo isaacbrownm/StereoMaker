@@ -172,9 +172,30 @@ static inline float real_len(V3 a, V3 b) {
 
 static inline float kh_of(int prim) { return (KH && prim >= 0 && prim < NKH) ? KH[prim] : 0.0f; }
 
+// STEREO HOMOLOGIES (round.h).  A map that moves every point along its own eye ray and is affine in separation,
+//        1 / d' = alpha / d + beta        (d: engine depth from the eye; s' - s'_a = alpha (s - s_a)),
+// is a perspective collineation with its centre at the eye: it keeps the central picture, maps lines to lines and
+// planes to planes (a triangle stays a triangle), a sphere to a quadric, and the eye plane d = 0 to itself scaled by
+// 1 / alpha - so an eye m E aside in the visible world is EXACTLY the real eye alpha m E aside, for every point of the
+// thing (its kc is alpha).  It is a stereo rig per thing: alpha times the interaxial, converged on its anchor.  A
+// similarity about the eye (KH) is the case beta = 0.
+static inline int rh_of(int prim) { return RHA && prim >= 0 && prim < NRH && RHA[prim] > 0; }
+
+// real canonical point -> visible, and back
+static inline V3 rh_fwd(int prim, V3 P) {
+    float d = P.z - EYEP.z;
+    return add(EYEP, mul(sub(P, EYEP), 1.0f / (RHA[prim] + RHB[prim] * d)));
+}
+static inline V3 rh_inv(int prim, V3 Pv) {
+    float dv = Pv.z - EYEP.z;
+    return add(EYEP, mul(sub(Pv, EYEP), RHA[prim] / (1.0f - RHB[prim] * dv)));
+}
+
+
 // kc: the eye offset that sees modelled point Pr of primitive prim as the visible world shows it
 static inline float cw_kc(int prim, V3 Pr) {
     if (!CW) return 1.0f;
+    if (rh_of(prim)) return RHA[prim];
     float kh = kh_of(prim);
     if (kh > 0) return 1.0f / kh;
     float dr = maxf(Pr.z - EYEP.z, 1e-3f);
@@ -197,6 +218,16 @@ static inline V3 cw_dir_real(V3 Pv, V3 w) {
     V3 q = wq(Pc);
     wc = sub(wc, mul(q, (WG - 1) / WG * wc.z));
     return nrm(shear(wc, c));
+}
+
+// a visible-world direction w at visible point Pv (on any copy) of a primitive under a homology -> the real direction
+static V3 rh_dir_real(int prim, V3 Pv, V3 w) {
+    float c = floorf(copyc(Pv) + 0.5f);
+    V3 Pc = shear(Pv, -c);
+    V3 wc = shear(w, -c);
+    float h = 1e-3f * maxf(Pc.z - EYEP.z, 1.0f);
+    V3 a = rh_inv(prim, Pc), b = rh_inv(prim, add(Pc, mul(nrm(wc), h)));
+    return nrm(shear(sub(b, a), c));
 }
 
 // and back: a real direction -> the visible one at Pv
@@ -443,6 +474,11 @@ static inline V3 tri_point(const float *T, float u, float v) {
     return V(T[0] + u * T[3] + v * T[6], T[1] + u * T[4] + v * T[7], T[2] + u * T[5] + v * T[8]);
 }
 
+// a sphere under a homology: the point its eye ray meets on the real sphere
+static __attribute__((noinline)) V3 rh_model_point(int prim, int copy, V3 Pvis) {
+    return shear(rh_inv(prim, shear(Pvis, (float)-copy)), (float)copy);
+}
+
 // a sphere: the same point of it, by its own centre and radius
 static V3 model_point_sphere(int si, int copy, V3 Pvis) {
     if (!SPHV || si >= NSPH) return Pvis;
@@ -491,6 +527,7 @@ static int eye_ray_on_triangle(const float *T, V3 Pc, float *pu, float *pv, V3 *
 // the modelled point of visible hit Pvis (primitive prim at (*pu, *pv), on copy copy); updates *pu, *pv to match it
 static inline V3 model_point(int prim, float *pu, float *pv, int copy, V3 Pvis) {
     if (!SCNV) return Pvis;
+    if (prim >= NTRI && rh_of(prim)) return rh_model_point(prim, copy, Pvis);
     if (prim >= NTRI) return model_point_sphere(prim - NTRI, copy, Pvis);
     const float *T = TV + (size_t)prim * 9;
     V3 P;

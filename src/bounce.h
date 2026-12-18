@@ -132,6 +132,7 @@ static inline void world_dice(Rng *wl, const Geo *g, V3 P, int depth) {
 static V3 shade_hit(V3 o, V3 d, Hit h, int vf, int fon, float f0, float sp, int depth, Rng *rng) {
     V3 P = add(o, mul(d, h.t));
     V3 Vin = vf ? (kh_of(h.prim) > 0 ? mul(d, -1) : cw_dir_real(P, mul(d, -1))) : w2r(P, mul(d, -1));
+    if (vf && rh_of(h.prim)) Vin = rh_dir_real(h.prim, P, mul(d, -1));
     if (vf) P = model_point(h.prim, &h.u, &h.v, h.copy, P);        // lit as the modelled point it shows
     Geo g;
     hit_geo(h.prim, h.u, h.v, h.copy, P, &g);

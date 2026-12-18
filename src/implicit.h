@@ -453,12 +453,16 @@ static float imp_trap(int k, V3 p, int copy) {
     float tr = 0.5f; ie(IMPP + IMPO[k].off, 0, p, &tr); return clampf(tr, 0, 1);
 }
 
+static int rh_sph_hit(void *user, int prim, const float o[3], const float d[3], float tmin, float tmax, int mode,
+                      float *t, float *u, float *v);       // round.h: spheres seen through a stereo homology
+
 // Both worlds (modelled and visible) trace the implicit surfaces.  The table survives a new st_geometry with the same
-// spheres; with other spheres it serves none until st_implicits sends one for them.
+// spheres; with other spheres it serves none until st_implicits sends one for them.  A visible world with spheres
+// under a homology meets them (and the implicit surfaces they bound) through rh_sph_hit.
 static void implicit_attach(void) {
     st_implicit_fn f = NIMP > 0 && NSPHI == NSPH ? impl_hit : 0;
     if (SCN) st_set_implicit(SCN, f, 0);
-    if (SCNV) st_set_implicit(SCNV, f, 0);
+    if (SCNV) st_set_implicit(SCNV, RH_SPH ? rh_sph_hit : f, 0);
 }
 // API: n objects (16 floats each: off, kstep, prec, colA[3], colB[3], tgam, 6 spare), np nodes of program,
 // sphi: per sphere (NSPH), its implicit object or -1.  Call after st_geometry.
