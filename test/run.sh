@@ -7,7 +7,7 @@ set -e
 SRC=$(cd "$1" && pwd); OUT=$2; HERE=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 rm -f "$OUT"/scene*.bin "$OUT/log.txt"           # a run that stops early must not leave old renders to compare
-gcc -O2 -march=native -fopenmp -shared -fPIC -Wall $CFLAGS "$SRC/stracer.c" -o "$OUT/libstracer.so" -lm
+gcc -O2 -march=native -fopenmp -shared -fPIC -Wall $CFLAGS "$SRC/stracer.c" -o "$OUT/libstracer.so" -lz -lm
 gcc -O2 "$HERE/../example/lantern_lake.c" -o "$OUT/lantern_lake" -L"$OUT" -lstracer -lz -lm -Wl,-rpath,"$OUT" $CFLAGS
 nm -D --defined-only "$OUT/libstracer.so" | awk '$2 == "T" {print $3}' | sort > "$OUT/symbols.txt"
 s=0

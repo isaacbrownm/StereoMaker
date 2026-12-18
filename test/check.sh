@@ -6,7 +6,7 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd); REF=$1; SRC=${2:-$HERE/../src}
 gcc -O2 -march=native -I"$SRC" "$HERE/coretest.c" -o "$HERE/../out_coretest" -lm
 "$HERE/../out_coretest"
-gcc -O2 -march=native -fopenmp -I"$SRC" "$HERE/unittest.c" -o "$HERE/../out_unittest" -lm
+gcc -O2 -march=native -fopenmp -I"$SRC" "$HERE/unittest.c" -o "$HERE/../out_unittest" -lz -lm
 "$HERE/../out_unittest"
 "$HERE/run.sh" "$SRC" "$HERE/../out"
 if "$HERE/compare.sh" "$REF" "$HERE/../out" > "$HERE/../out/compare.txt"; then

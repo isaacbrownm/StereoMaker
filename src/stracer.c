@@ -30,10 +30,10 @@
 // THE PARTS (a unity build: each is included once, in this order, and may use anything defined before it)
 //   sheartrace.h  the ray core: one BVH of the canonical scene, traced through every sheared copy
 //   vec.h         vectors, scalar helpers, hashes, random numbers
-//   noise.h       gradient noise and fbm (periodic in x so patterns join their copies); Perlin for the Python side
+//   noise.h       gradient noise and fbm (periodic in x so patterns join their copies); Perlin noise for callers
 //   scene.h       every scene array and setting, and the named slots of the parameter arrays
 //   implicit.h    signed distance fields, sphere-traced inside sheartrace
-//   world.h       depth compression, two worlds, image textures, the hit filter, tracing, hit geometry
+//   world.h       the depth map and the two worlds, image textures, the hit filter, tracing, hit geometry
 //   sky.h         the sky: gradient, panorama, clouds, stars, sky irradiance
 //   material.h    material evaluation, the BRDF, shadows, mirror surfaces
 //   light.h       sphere lights and their copies, direct light
@@ -42,16 +42,28 @@
 //   media.h       height fog and volumes, carried by a froxel grid; the fog in front of each sample
 //   render.h      what each eye sample sees, light shared between repeats, highlights, edges: one sample row
 //   caustics.h    a photon map of sunlight through glass and off mirrors
-//   api.h         the exported st_* functions (ctypes)
+//   api.h         the exported st_* functions
 //   round.h       roundness: a stereo homology per compact thing, so it looks as round as it is
 //   denoise.h     the bounce-light denoiser, in twin space
+// and the scene layer, which makes a scene described in metres and words into a stereogram (st_scene_render):
+//   png.h         reading and writing PNG files
+//   look.h        names: colours, material presets, moods, quality levels
+//   compose.h     the scene being made, the fit (camera, scale, depth, what is too wide), and the engine calls
+//   import.h      models from glTF and OBJ files
+//   check.h       the self-check: what the render shows, in words
+//   scenefile.h   the scene file: a line per thing, read into compose.h
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <omp.h>
+#include <time.h>
+#include <unistd.h>
+#include <zlib.h>
 #define SHEARTRACE_IMPLEMENTATION
 #include "sheartrace.h"
 
@@ -71,3 +83,9 @@
 #include "api.h"
 #include "round.h"
 #include "denoise.h"
+#include "png.h"
+#include "look.h"
+#include "compose.h"
+#include "import.h"
+#include "check.h"
+#include "scenefile.h"

@@ -25,6 +25,7 @@ st_quality
 st_render_aux
 st_round
 st_round_auto
+st_scene_render
 st_set_depthbuf
 st_set_drift
 st_set_footprints
@@ -41,3 +42,4 @@ st_textures_clear
 st_volumes
 st_warp_cw
 st_water
+st_write_png

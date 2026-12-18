@@ -38,13 +38,13 @@
 //
 // WHAT IT LEAVES OUT, and why: st_round and st_round_auto choose or turn off the homologies by hand, where the
 // default (on, chosen per object) is what a scene wants; st_fog_off drops the fog grid (for a program that renders
-// one scene after another).
+// one scene after another); st_scene_render and st_write_png are the scene layer (src/compose.h), which builds a
+// scene like this one from a short text file.
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <zlib.h>
 #include <time.h>
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -90,6 +90,7 @@ void st_implicit_stats(double *out);
 void st_caustic_dump(float *out, int nmax, int *n);
 void st_textures_clear(void);
 void st_set_depthbuf(float *buf);
+int st_write_png(const char *path, int w, int h, const float *rgb, float exposure);
 void st_render_aux(int y0, int y1, int osx, int osy, float *rgb, float *sep, float *aux, long *stats);
 void st_denoise_twin(int w, int y0, int y1, float *rgb, const float *sep, const float *aux, int iters, float sig_l,
                      float sig_n, float sig_s, float xc, float tol);
@@ -1001,56 +1002,6 @@ static void per_copy(void) {
 }
 
 // ------------------------------------------------------------------------------------------------------------------
-// OUTPUT: a filmic tone curve, then an 8-bit sRGB PNG
-
-static float aces(float x) { return clamp01((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f)); }
-static float srgb(float x) { return x <= 0.0031308f ? 12.92f * x : 1.055f * powf(x, 1 / 2.4f) - 0.055f; }
-
-static void put32(unsigned char *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
-static void chunk(FILE *f, const char *type, const unsigned char *data, uint32_t n) {
-    unsigned char h[8];
-    put32(h, n);
-    memcpy(h + 4, type, 4);
-    fwrite(h, 1, 8, f);
-    if (n) fwrite(data, 1, n, f);
-    uint32_t crc = crc32(0, (const unsigned char *)type, 4);
-    crc = crc32(crc, data, n);
-    put32(h, crc);
-    fwrite(h, 1, 4, f);
-}
-
-static int write_png(const char *path, int w, int h, const float *rgb, float exposure) {
-    size_t row = (size_t)w * 3 + 1, n = row * h;
-    unsigned char *raw = malloc(n);
-    for (int y = 0; y < h; y++) {
-        raw[y * row] = 0;
-        for (int x = 0; x < w; x++) for (int c = 0; c < 3; c++) {
-            float v = rgb[((size_t)y * w + x) * 3 + c] * exposure;
-            float dither = ((((x * 73 + y * 151 + c * 37) * 2654435761u) >> 24) / 255.0f - 0.5f) / 255.0f;
-            raw[y * row + 1 + x * 3 + c] = byte(srgb(aces(v > 0 && isfinite(v) ? v : 0)) + dither);
-        }
-    }
-    uLongf zn = compressBound(n);
-    unsigned char *z = malloc(zn);
-    compress2(z, &zn, raw, n, 6);
-    FILE *f = fopen(path, "wb");
-    if (!f) return 0;
-    static const unsigned char sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
-    unsigned char ih[13];
-    put32(ih, w);
-    put32(ih + 4, h);
-    ih[8] = 8; ih[9] = 2; ih[10] = 0; ih[11] = 0; ih[12] = 0;
-    fwrite(sig, 1, 8, f);
-    chunk(f, "IHDR", ih, 13);
-    chunk(f, "IDAT", z, (uint32_t)zn);
-    chunk(f, "IEND", 0, 0);
-    fclose(f);
-    free(raw);
-    free(z);
-    return 1;
-}
-
-// ------------------------------------------------------------------------------------------------------------------
 
 int main(int argc, char **argv) {
     int W = argc > 1 ? atoi(argv[1]) : 3840, H = argc > 2 ? atoi(argv[2]) : 2160;
@@ -1152,7 +1103,7 @@ int main(int argc, char **argv) {
         fwrite(dep, 4, (size_t)W * H * 3, f);
         fclose(f);
     }
-    if (!write_png(out, W, H, rgb, 1.0f)) {
+    if (!st_write_png(out, W, H, rgb, 1.0f)) {
         fprintf(stderr, "cannot write %s\n", out);
         return 1;
     }
