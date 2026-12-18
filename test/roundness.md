@@ -30,6 +30,13 @@ s' = s'_a + alpha (s - s_a). This is a perspective collineation centred on the e
 So alpha = d_a / Dh(d'_a) gives rho = 1 at any distance and under any warp. Things that touch share one rig, so what
 rests on another stays on it. Extended surfaces (ground, terrain) keep the global map.
 
+A thing is a connected part of the geometry, not an object id: corners that coincide join their triangles, and each
+sphere stands alone. So an importer's merged object (a grove, a crowd, a whole glTF scene) still splits into the
+things the eye sees. A thing may move forward at most RD_MOVE = 0.5 of its own new relief to make room; past that
+it is flattened instead, so things stay near where the global map puts them. st_round works on both kinds of warped
+world: with st_warp_cw it reads the real geometry directly, and with st_warp it first maps the already-warped
+geometry back to real depths (exactly, along eye rays, normals and tangents too) and undoes that when turned off.
+
 The gain is limited so that the picture stays easy to fuse:
 
 - **Disparity gradient.** It stays under RD_GMAX = 0.5 over 90% of each thing (comfortable). The fusion limit is about
@@ -86,6 +93,39 @@ st_round:
 
 In this scene the black pixels fall from 4310 to 55 for the plain warp at gamma 0.3, and to 0 for st_round at
 gamma 0.45.
+
+## On any scene: existing scenes and real imports
+
+st_round is meant to be turned on for any scene. It is tested two ways.
+
+- **The 36 regression scenes** (harness, mharness, xharness), each rendered with st_round on against the same
+  two-world global map with every thing kept on it.
+  - 26 scenes come out with relief x1.00: they have no compact thing for it to round, or are already round.
+  - The warped scenes gain x1.04 in relief, and their black pixels drop sharply (scene5 111 to 18, mscene5 125 to 22,
+    mscene10 155 to 47). scene8 gains x1.04; mscene9 loses 5%.
+  - Known limit: xscene10 and xscene11 (water, fog and lamps under warp) lose about half their relief. The water
+    plane has no visible-world counterpart, so it cannot be mapped; the plain global map already differs from
+    the original render there (22.5 dB).
+  - With st_round off, every scene renders as before. The one change is scene5, by at most 4.5e-8: alpha cut-outs
+    seen in the visible world now read their texture at the modelled triangle.
+- **Real imports** (test/rimport.py, models from the Khronos glTF sample assets and the common 3D test models): Duck,
+  teapot, ToyCar, Stanford bunny, Lantern, Avocado, armadillo and a far Duck from 0.9 D to 150 D. There is also a
+  "grove" of four bunnies at 4, 9, 20 and 45 D merged into one object, as an importer would merge them, all with
+  578k triangles on a ground to the horizon. Measured with roundmeter.py --parts (each picture piece of an object on
+  its own):
+
+| mode (W 960, gamma 0.45)  | rho median | rho min | rho geo-mean | \|ln rho\| median | gradient p90 max |
+|---------------------------|-----------:|--------:|-------------:|------------------:|-----------------:|
+| 0 true stereo             | 0.144      | 0.035   | 0.140        | 1.938             | 0.151            |
+| 1 warp, global map        | 0.180      | 0.096   | 0.178        | 1.714             | 0.100            |
+| 2 warp + st_round         | 1.000      | 0.161   | 0.884        | 0.001             | 0.274            |
+
+  - Every model placed on its own reaches rho 0.980 to 1.002. So do the grove's bunnies at 4, 9 and 20 D, each with
+    its own gain, though they are one object.
+  - The fourth grove bunny, at 45 D, stays at rho 0.16 (0.16 on the global map too). In the picture it is in the same
+    rows as the armadillo at 60 D behind it, so the order rule leaves it only a share of that small gap.
+  - The ground keeps the global map (rho 0.051).
+  - The disparity gradient stays at most 0.27 over 90% of each thing, under the comfortable 0.5.
 
 ## The floor
 

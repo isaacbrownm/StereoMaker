@@ -297,6 +297,13 @@ static void see_surface(Samp *s, V3 d, Hit *h) {
     s->hit = prim_pt(h, Pm);
     s->obj = prim_obj(h->prim);
     place_at(s, P);
+    // A thing under its own homology (st_round) stands nearer or deeper than the global map puts it, but the fog in
+    // front of it is that of its real distance: looked up where the global map puts its modelled point, as it would
+    // be without the homology (what the fog hid stays hidden; only the relief changes).
+    if (CW && rh_of(h->prim)) {
+        float dm = maxf(Pm.z - EYEP.z, 1e-3f);
+        s->haze_sep = sepZ((WG != 1.0f ? vis_depth(dm) : dm) - D);
+    }
 }
 // the water, met at ray length tw: a floating piece, a reflection, or the sky in it
 static void see_water(Samp *s, float x, V3 d, float tw) {

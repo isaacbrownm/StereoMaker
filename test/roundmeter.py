@@ -10,7 +10,9 @@ Ranson et al. 2025, Watt et al. 2005; c = 0.3, a = 0.15, D0 = 1.33 D: 80 cm seen
 Only pixels inside one object, away from its silhouette (all neighbours on it), with a true slope that carries shape
 (|grad L| D above 0.05 per radian), count; each is weighted by |grad L|^2 (its share of the shape signal).
 
-Usage: roundmeter.py out.bin [more.bin ...]   prints per object and overall statistics.
+Usage: roundmeter.py [--parts] out.bin [more.bin ...]   prints per object and overall statistics.
+--parts measures every connected piece of an object in the picture on its own, grouped by separation: an importer
+often merges several things (a grove, a crowd) into one object, and each is a thing to the eye.
 """
 import sys
 import numpy as np
@@ -79,15 +81,39 @@ def summary(res, ground=0):
                 ground_rho=res.get(ground, {}).get('rho', float('nan')))
 
 
+def split_parts(r, ground=0, min_px=200):
+    """Relabel each object's picture-connected pieces (not the ground) as obj * 1000 + depth group, the group from
+    the piece's median separation in steps of E / 200: the repeats of one thing share it, other things don't."""
+    from scipy import ndimage
+    obj = r['obj'].copy()
+    out = obj.copy()
+    groups = {}
+    for o in np.unique(obj[obj > ground]).astype(int):
+        lab, n = ndimage.label(obj == o)
+        for k in range(1, n + 1):
+            m = lab == k
+            if m.sum() < min_px:
+                continue
+            g = int(round(np.median(r['sep'][m]) / r['E'] * 200))
+            key = groups.setdefault((o, g), len([q for q in groups if q[0] == o]))
+            out[m] = o * 1000 + key
+    r = dict(r)
+    r['obj'] = out
+    return r
+
+
 if __name__ == '__main__':
-    for path in sys.argv[1:]:
+    parts = '--parts' in sys.argv
+    for path in [a for a in sys.argv[1:] if a != '--parts']:
         r = load(path)
+        if parts:
+            r = split_parts(r)
         res = measure(r)
         print('== %s  (W %d, E %.1f, D %.0f)' % (path, r['W'], r['E'], r['D']))
-        print('  obj    s/E    rho     g90   >0.5   relief(px)  relief(arcmin)   pixels')
+        print('    obj    s/E    rho     g90   >0.5   relief(px)  relief(arcmin)   pixels')
         for o in sorted(res):
             q = res[o]
-            print('  %3d  %5.3f  %6.3f  %6.3f  %5.3f  %8.2f  %8.2f  %8d' % (o, q['s'], q['rho'], q['g90'], q['gfrac'],
+            print('  %5d  %5.3f  %6.3f  %6.3f  %5.3f  %8.2f  %8.2f  %8d' % (o, q['s'], q['rho'], q['g90'], q['gfrac'],
                                                                           q['relief_px'], q['relief_arcmin'], q['n']))
         sm = summary(res)
         print('  things %(n)d: rho median %(rho_med).3f (min %(rho_min).3f, max %(rho_max).3f,'

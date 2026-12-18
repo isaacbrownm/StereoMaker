@@ -297,6 +297,7 @@ enum {
     RD_SMAX = 6,            // the largest separation, in eye spacings
     RD_GAP = 7,             // the share of the gap between two things in line that must stay open
     RD_COMPACT = 8,         // a thing is compact (gets its own homology) when its depth span / its nearest depth < this
+    RD_MOVE = 9,            // how far a thing may move forward to keep its relief, in its own visible depths
     RD_NSLOT = 16
 };
 

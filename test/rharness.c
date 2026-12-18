@@ -5,6 +5,7 @@
 //   mode 0: true stereo (no compression)        mode 1: compression, smooth warp (spheres scaled about the eye)
 //   mode 2: compression, every compact thing scaled about the eye (shape-preserving: KH)
 //   mode 3: compression + st_round              mode 4: st_round without compression
+//   mode 5: as 3, but the world handed over already compressed (st_warp, as a front-end brings it in)
 // out.bin: W, H, E, D (4 floats), then rgb (W H 3), sep (W H), depth probe (W H 3), all float32.
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,7 @@ void st_sun(const float *, float, const float *);
 void st_sky(const float *);
 void st_quality(int, int, int, int, float, float, float);
 void st_gi(int, float);
+void st_warp(float, float);
 void st_warp_cw(float, float);
 void st_cw_shapes(int, const float *);
 int st_round(const float *);
@@ -179,6 +181,22 @@ int main(int argc, char **argv) {
     }
     { float z = 400 * D, k = (D + z) / D; mountain(-0.2f * W * k, gy, z, 0.25f * W * k, 0.06f * W * k, 3); }
 
+    if (mode == 5) {                                        // compress the world the way a front-end does
+        float ez = -D, dn = 1.4f * D;
+        for (int p = 0; p < NT; p++) for (int q = 0; q < 3; q++) {
+            float *P = TRI + p * 9 + q * 3, *N = TNM + p * 9 + q * 3, dd = P[2] - ez;
+            float k = dn * powf(fmaxf(dd, 1e-3f) / dn, gam) / dd;
+            float qx = P[0] / dd, qy = P[1] / dd, dq = qx * N[0] + qy * N[1] + N[2];
+            N[2] -= (gam - 1) / gam * dq;                      // the normal through the warp (n2w)
+            float nl = sqrtf(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]);
+            for (int a = 0; a < 3; a++) N[a] /= nl;
+            P[0] *= k; P[1] *= k; P[2] = ez + dd * k;
+        }
+        for (int j = 0; j < NS; j++) {
+            float *S = SPH + j * 4, dd = S[2] - ez, k = dn * powf(dd / dn, gam) / dd;
+            S[0] *= k; S[1] *= k; S[2] = ez + dd * k; S[3] *= k;
+        }
+    }
     int nodes = st_geometry(NT, TRI, TNM, TMAT, TOBJ, NS, SPH, SMAT, SOBJ, PFL, TUV);
 
     // materials: textured stone everywhere, so the eyes have detail to match on every surface
@@ -232,8 +250,9 @@ int main(int argc, char **argv) {
         }
         st_visible_geometry(NT, vt, NS, vs);
         st_cw_shapes(NT + NS, kh);
-    } else if (mode == 3 || mode == 4) {
+    } else if (mode >= 3) {
         if (mode == 3) st_warp_cw(gam, dn);
+        if (mode == 5) st_warp(gam, dn);
         float rp[16] = {1};
         nodes = st_round(rp);
     }

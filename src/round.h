@@ -28,6 +28,7 @@
 // (the perceived log-depth it can span is bounded: see test/roundness.md), so their large-scale slant is the budget.
 
 static float RD[RD_NSLOT];          // the st_round parameters (RD_ slots, scene.h)
+static int *RTH;                    // while the visible world is built: each primitive's thing (a connected part)
 
 static inline float sep_at_d(float d) { return E * (1.0f - D / d); }          // separation at engine depth d
 static inline float d_at_sep(float s) { return D * E / (E - s); }             // and back
@@ -92,7 +93,8 @@ static int rh_sph_hit(void *user, int prim, const float o[3], const float d[3], 
 }
 
 // ------------------------------------------------------------------------------------------------------------------
-// THE THINGS: per object id its extent; compact objects that touch are joined into one rig.
+// THE THINGS: the connected parts of the objects, each with its extent; compact things that touch are joined into
+// one rig.
 
 typedef struct {
     float slo, shi;                 // real separation range
@@ -173,7 +175,7 @@ static int rgrad_cmp(const void *a, const void *b) {
 static int rig_gradients(RThing *T, RGrad *G) {
     int n = 0;
     for (int p = 0; p < NTRI; p++) {
-        int r = rfind(T, TO[p]);
+        int r = rfind(T, RTH[p]);
         if (T[r].ext) continue;
         float x[3], y[3], s[3];
         for (int q = 0; q < 3; q++) pic_of(tri_corner(p, q), x + q, y + q, s + q);
@@ -188,7 +190,7 @@ static int rig_gradients(RThing *T, RGrad *G) {
         n++;
     }
     for (int j = 0; j < NSPH; j++) {
-        int r = rfind(T, SO[j]);
+        int r = rfind(T, RTH[NTRI + j]);
         if (T[r].ext) continue;
         const float *S = SPH + (size_t)j * 4;
         float d = maxf(S[2] - EYEP.z, 1e-3f), rp = S[3] * D / d;
@@ -221,7 +223,9 @@ static inline float sep_knee(float s, float smax) {
 // the least gain a rig may be flattened to: one that stands on the ground keeps at least the ground's own
 static inline float rig_floor(const RRig *g) { return g->touch ? g->alg : 1e-3f * g->alg; }
 
-// fit a rig into the separation budget [smin, smax]: move it forward first (it keeps its relief), then flatten it.
+// Fit a rig into the separation budget [smin, smax].  Where its relief would run past the far limit it moves forward,
+// but only by RD_MOVE of its own visible depth (further, it would leave its place among the other things: its size,
+// haze and what it stands in front of would say one distance, its separation another), and the rest is flattened.
 // A rig that stands on the ground stays where it touches and is only flattened.
 static void rig_fit(RRig *g, float smin, float smax) {
     if (g->touch) {
@@ -230,7 +234,12 @@ static void rig_fit(RRig *g, float smin, float smax) {
         return;
     }
     float over = rig_back(g) - smax;
-    if (over > 0) g->sva -= over;
+    if (over > 0) {
+        float move = minf(over, RD[RD_MOVE] * g->al * (g->shi - g->slo));
+        g->sva -= move;
+        float w = g->shi - g->sa;
+        if (over > move && w > 0) g->al = maxf(rig_floor(g), (smax - g->sva) / w);
+    }
     float under = smin - rig_front(g);
     if (under > 0) {
         g->sva += under;
@@ -304,7 +313,7 @@ static RPair *rig_pairs(RThing *T, int *npair) {
     int gh = (int)(H / cs) + 1, n = 0, cap = 0;
     RCell *C = 0;
     for (int p = 0; p < NTRI; p++) {
-        int r = rfind(T, TO[p]);
+        int r = rfind(T, RTH[p]);
         if (T[r].ext) continue;
         float x[3], y[3], s[3];
         for (int q = 0; q < 3; q++) pic_of(tri_corner(p, q), x + q, y + q, s + q);
@@ -316,7 +325,7 @@ static RPair *rig_pairs(RThing *T, int *npair) {
         }
     }
     for (int j = 0; j < NSPH; j++) {
-        int r = rfind(T, SO[j]);
+        int r = rfind(T, RTH[NTRI + j]);
         if (T[r].ext) continue;
         const float *S = SPH + (size_t)j * 4;
         float x, y, sc, d = maxf(S[2] - EYEP.z, 1e-3f), rp = S[3] * D / maxf(d - S[3], 1e-3f);
@@ -453,7 +462,7 @@ static void rig_contacts(RThing *T, RRig *R, int nobj) {
         float *b = box + 7 * r;
         b[6] = 2e-3f * len(V(b[3] - b[0], b[4] - b[1], b[5] - b[2]));
         for (int p = 0; p < NTRI; p++) {
-            if (!T[TO[p]].ext) continue;
+            if (!T[RTH[p]].ext) continue;
             int meet = 1;
             for (int k = 0; k < 3 && meet; k++) {
                 float lo = 1e30f, hi = -1e30f;
@@ -476,12 +485,12 @@ static void rig_contacts(RThing *T, RRig *R, int nobj) {
     }
     int *first = calloc((size_t)nobj + 2, sizeof(int)), *mine = malloc(sizeof(int) * ((size_t)NPRIM + 1));
     for (int t = 0; t < NPRIM; t++) {                   // every rig's own primitives, in one list by rig
-        int o = prim_obj(t);
+        int o = RTH[t];
         if (o >= 0 && o < nobj && !T[o].ext) first[T[o].root + 2]++;
     }
     for (int r = 0; r < nobj; r++) first[r + 2] += first[r + 1];
     for (int t = 0; t < NPRIM; t++) {
-        int o = prim_obj(t);
+        int o = RTH[t];
         if (o >= 0 && o < nobj && !T[o].ext) mine[first[T[o].root + 1]++] = t;
     }
     for (int k = 0; k < nc; k += 2) {
@@ -537,21 +546,71 @@ static void rh_bound_sphere(int prim, const float *S, float *out) {
     out[3] = r * 1.001f + 1e-3f;
 }
 
+typedef struct { int obj, k[3], tri; } RCorner;
+
+static int rcorner_cmp(const void *a, const void *b) {
+    const RCorner *p = a, *q = b;
+    if (p->obj != q->obj) return p->obj < q->obj ? -1 : 1;
+    for (int i = 0; i < 3; i++) if (p->k[i] != q->k[i]) return p->k[i] < q->k[i] ? -1 : 1;
+    return 0;
+}
+
+static int ufind(int *U, int i) {
+    while (U[i] != i) i = U[i] = U[U[i]];
+    return i;
+}
+
+// An imported model often comes as one object (a table setting, a forest, a street), and its parts at different
+// depths each need their own gain.  So a thing is a connected part of an object: its triangles that share a corner
+// (on a grid finer than any feature; a seam the grid splits is joined again below, as the parts touch), or one
+// sphere.  Fills RTH; returns the number of things.
+static int round_things(void) {
+    RTH = malloc(sizeof(int) * ((size_t)NPRIM + 1));
+    float ext = 1e-30f;
+    for (int p = 0; p < NTRI; p++) for (int q = 0; q < 3; q++) {
+        V3 P = tri_corner(p, q);
+        ext = maxf(ext, maxf(fabsf(P.x), maxf(fabsf(P.y), fabsf(P.z))));
+    }
+    float cell = 1e-5f * ext;
+    RCorner *C = malloc(sizeof(RCorner) * (3 * (size_t)NTRI + 1));
+    int *U = malloc(sizeof(int) * ((size_t)NTRI + 1));
+    for (int p = 0; p < NTRI; p++) {
+        U[p] = p;
+        for (int q = 0; q < 3; q++) {
+            V3 P = tri_corner(p, q);
+            RCorner c = {TO[p], {(int)floorf(P.x / cell), (int)floorf(P.y / cell), (int)floorf(P.z / cell)}, p};
+            C[3 * p + q] = c;
+        }
+    }
+    qsort(C, 3 * (size_t)NTRI, sizeof(RCorner), rcorner_cmp);
+    for (int k = 1; k < 3 * NTRI; k++)
+        if (!rcorner_cmp(C + k - 1, C + k)) U[ufind(U, C[k - 1].tri)] = ufind(U, C[k].tri);
+    int n = 0;
+    for (int p = 0; p < NTRI; p++) RTH[p] = -1;
+    for (int p = 0; p < NTRI; p++) {
+        int r = ufind(U, p);
+        if (RTH[r] < 0) RTH[r] = n++;
+        RTH[p] = RTH[r];
+    }
+    for (int j = 0; j < NSPH; j++) RTH[NTRI + j] = n++;
+    free(C);
+    free(U);
+    return n;
+}
+
 static int round_build(void) {
-    int nobj = 0;
-    for (int p = 0; p < NTRI; p++) nobj = TO[p] + 1 > nobj ? TO[p] + 1 : nobj;
-    for (int j = 0; j < NSPH; j++) nobj = SO[j] + 1 > nobj ? SO[j] + 1 : nobj;
+    int nobj = round_things();
     RThing *T = calloc((size_t)nobj + 1, sizeof(RThing));
     for (int i = 0; i < nobj; i++) T[i].root = i;
 
-    // every object's extent; extended objects keep the global map
+    // every thing's extent; extended things keep the global map
     for (int p = 0; p < NTRI; p++) {
-        for (int q = 0; q < 3; q++) rthing_add(T + TO[p], tri_corner(p, q), 0);
-        if (PF[p] & ST_F_CLIP) T[TO[p]].ext = 1;
+        for (int q = 0; q < 3; q++) rthing_add(T + RTH[p], tri_corner(p, q), 0);
+        if (PF[p] & ST_F_CLIP) T[RTH[p]].ext = 1;
     }
     for (int j = 0; j < NSPH; j++) {
         const float *S = SPH + (size_t)j * 4;
-        rthing_add(T + SO[j], V(S[0], S[1], S[2]), S[3]);
+        rthing_add(T + RTH[NTRI + j], V(S[0], S[1], S[2]), S[3]);
     }
     for (int i = 0; i < nobj; i++) {
         RThing *t = T + i;
@@ -559,7 +618,7 @@ static int round_build(void) {
         if ((t->dmax - t->dmin) / maxf(t->dmin, 1e-3f) >= RD[RD_COMPACT] || t->dmin < 0.2f * D) t->ext = 1;
     }
 
-    // compact objects whose boxes touch share one rig
+    // compact things whose boxes touch share one rig
     for (int i = 0; i < nobj; i++) for (int j = i + 1; j < nobj; j++) {
         RThing *a = T + i, *b = T + j;
         if (!a->used || !b->used || a->ext || b->ext) continue;
@@ -642,7 +701,7 @@ static int round_build(void) {
     RHA = calloc((size_t)NPRIM + 1, sizeof(float));
     RHB = calloc((size_t)NPRIM + 1, sizeof(float));
     for (int p = 0; p < NPRIM; p++) {
-        int o = prim_obj(p);
+        int o = RTH[p];
         if (o < 0 || o >= nobj || T[o].ext) continue;
         RRig *g = R + T[o].root;
         float dva = d_at_sep(g->sva);
@@ -675,19 +734,89 @@ static int round_build(void) {
     free(flags);
     free(R);
     free(T);
+    free(RTH);
+    RTH = 0;
     return nodes;
+}
+
+// A WORLD BROUGHT IN WARPED.  Under st_warp the caller hands over the world already compressed (every corner moved
+// along its eye ray to d' = dn (d / dn)^gamma, every sphere scaled about the eye), lit through the warp's Jacobian.
+// The homologies need the real shapes, so st_round takes the warp off the modelled world - exactly: corners and
+// spheres go back along their eye rays, normals and tangents through the Jacobian - and keeps the warp as the global
+// map of the two worlds.  Turned off, it puts the warp back.  Bounded implicits keep their own frames and stay.
+static void *RD_UNWARPED;           // the modelled world st_round took the warp off (0: none)
+
+static inline V3 depth_move(V3 P, int back) {
+    float d = maxf(P.z - EYEP.z, 1e-3f);
+    return add(EYEP, mul(sub(P, EYEP), (back ? real_depth(d) : vis_depth(d)) / d));
+}
+
+// back = 1: warped -> real, 0: real -> warped (WARP must be on: the direction maps read it)
+static void world_rewarp(int back) {
+    float *tri = malloc(sizeof(float) * 9 * ((size_t)NTRI + 1));
+    for (int p = 0; p < NTRI; p++) for (int q = 0; q < 3; q++) {
+        V3 P = tri_corner(p, q), Q = depth_move(P, back);
+        V3 n = slot3(TN, p * 9 + q * 3), m = back ? n2r(P, n) : n2w(Q, n);
+        for (int a = 0; a < 3; a++) {
+            tri[p * 9 + q * 3 + a] = a == 0 ? Q.x : a == 1 ? Q.y : Q.z;
+            TN[p * 9 + q * 3 + a] = a == 0 ? m.x : a == 1 ? m.y : m.z;
+        }
+        if (!TTAN) continue;
+        V3 t = slot3(TTAN, p * 9 + q * 3), u = back ? w2r(P, t) : r2w(Q, t);
+        TTAN[p * 9 + q * 3] = u.x;
+        TTAN[p * 9 + q * 3 + 1] = u.y;
+        TTAN[p * 9 + q * 3 + 2] = u.z;
+    }
+    for (int p = 0; p < NTRI; p++) {
+        tri_edges(tri + p * 9, TV + p * 9);
+        TUVS[p] = tex_stretch(tri + p * 9, TUV + p * 6);
+    }
+    for (int j = 0; j < NSPH; j++) {
+        float *S = SPH + (size_t)j * 4;
+        if (PF[NTRI + j] & ST_F_IMPL) continue;
+        V3 C = V(S[0], S[1], S[2]), Q = depth_move(C, back);
+        float k = (Q.z - EYEP.z) / maxf(C.z - EYEP.z, 1e-3f);
+        S[0] = Q.x;
+        S[1] = Q.y;
+        S[2] = Q.z;
+        S[3] *= k;
+    }
+    float *pmn = malloc(sizeof(float) * 3 * NPRIM), *pmx = malloc(sizeof(float) * 3 * NPRIM);
+    for (int p = 0; p < NPRIM; p++) prim_bounds(p, pmn + p * 3, pmx + p * 3);
+    world_slab(pmn, pmx);
+    CEXT = copy_extent(tri, pmn, pmx);
+    free(pmn);
+    free(pmx);
+    free(tri);
+    st_free(SCN);
+    SCN = st_build(NTRI, TV, NSPH, SPH, PF);
+    world_setup(SCN, BMIN, BMAX, CEXT);
+    implicit_attach();
+    LG_DIRTY = 1;
 }
 
 // p (RD_NSLOT floats, 0: the default): RD_ON = 1 builds the visible world with a homology per compact thing (call
 // after st_geometry, st_implicits and st_warp_cw / st_warp; the global map, if any, is kept for extended things);
 // RD_ON = 0 goes back to one world.  Returns the number of visible BVH nodes.
 int st_round(const float *p) {
-    static const float def[RD_NSLOT] = {0, 1.0f, 0.3f, 0.15f, 1.33f, 0.5f, 0.97f, 0.25f, 1.0f};
+    static const float def[RD_NSLOT] = {0, 1.0f, 0.3f, 0.15f, 1.33f, 0.5f, 0.97f, 0.25f, 1.0f, 0.5f};
     for (int i = 0; i < RD_NSLOT; i++) RD[i] = p && p[i] != 0 ? p[i] : def[i];
     visible_free();
+    if (RD_UNWARPED && RD_UNWARPED != SCN) RD_UNWARPED = 0;           // new geometry came in since
     if (!p || p[RD_ON] <= 0 || NPRIM == 0) {
+        if (RD_UNWARPED) {
+            WARP = 1;
+            world_rewarp(0);
+            RD_UNWARPED = 0;
+            CW = 0;
+            return 0;
+        }
         CW = WG != 1.0f && CW;
         return 0;
+    }
+    if (WARP) {
+        world_rewarp(1);
+        RD_UNWARPED = SCN;
     }
     CW = 1;
     WARP = 0;
