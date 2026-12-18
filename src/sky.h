@@ -556,13 +556,15 @@ static V3 sky_stratus(V3 c, V3 d, float e, float mu) {
     return mix3(c, cc, den * SKYP[SKY_CLOUD_ALPHA]);
 }
 
-// stars: one per cell of a grid in (u, elevation el), each a small soft spot; the sum of the spots near (u, el)
+// stars: one per cell of a grid in (u, elevation el), each a small soft spot; the sum of the spots near (u, el).
+// No stars without a grid and a spot size (unset, they would divide by zero).
 static float star_field(float u, float el) {
     int nu = (int)SKYP[SKY_STAR_CELLS];
-    float cu = 1.0f / nu, ce = SKYP[SKY_STAR_CELL_EL];                 // cell size: u units, radians
+    float ce = SKYP[SKY_STAR_CELL_EL], sg = SKYP[SKY_STAR_SIZE];
+    if (nu < 1 || !(ce > 0) || !(sg > 0)) return 0;
+    float cu = 1.0f / nu;                                              // cell size: u units (ce: radians)
     float fu = (u + 0.5f) / cu, fe = el / ce;
     int iu = (int)floorf(fu), ie = (int)floorf(fe);
-    float sg = SKYP[SKY_STAR_SIZE];
     float star = 0;
     for (int a = -1; a <= 1; a++) {
         for (int b = -1; b <= 1; b++) {
