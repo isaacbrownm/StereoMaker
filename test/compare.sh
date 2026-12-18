@@ -19,6 +19,8 @@ print('%s DIFFERS: max |rgb diff| %.3g, PSNR %s dB, %d bytes differ' % (sys.argv
 EOF
     fi
 done
-if diff -q "$R/symbols.txt" "$N/symbols.txt" >/dev/null; then echo "exported symbols identical"
-else echo "exported symbols differ:"; diff "$R/symbols.txt" "$N/symbols.txt"; fail=1; fi
+# the exported API: the engine's st_* functions (test/symbols.expected), nothing else
+EXP=$(dirname "$0")/symbols.expected
+if diff -q "$EXP" "$N/symbols.txt" >/dev/null; then echo "exported symbols as expected"
+else echo "exported symbols differ from test/symbols.expected:"; diff "$EXP" "$N/symbols.txt"; fail=1; fi
 exit $fail

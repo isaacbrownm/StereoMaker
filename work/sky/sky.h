@@ -339,18 +339,29 @@ static float column_surface(const CloudDeck *k, float u, float a0, float a1, flo
     return a1;
 }
 
-// optical depth from a point in the columns toward the sun, in 4 growing steps (in cloud sizes); up: straight up
-// instead (after sunset the afterglow lights them from above)
-static float column_sun_depth(const CloudDeck *k, float u, float t, float h, float Hc, float sigm, float size, int up) {
+// the path light takes down into the columns, per unit of ground distance: along the sun's heading (sx, sz) and
+// rising toward it, or straight up (after sunset the afterglow lights them from above)
+typedef struct { int up; float sx, sz, rise; } LightPath;
+
+static inline LightPath light_path(int up) {
+    LightPath lp;
     float sh = sqrtf(maxf(SUN_D.x * SUN_D.x + SUN_D.z * SUN_D.z, 1e-8f));
-    float sx = SUN_D.x / sh, sz = SUN_D.z / sh;                       // the sun's heading on the ground
-    float rise = up ? 1.0f : -SUN_D.y / maxf(sh, 0.05f);              // height gained per unit of ground path
+    lp.up = up;
+    lp.sx = SUN_D.x / sh;
+    lp.sz = SUN_D.z / sh;
+    lp.rise = up ? 1.0f : -SUN_D.y / maxf(sh, 0.05f);
+    return lp;
+}
+
+// optical depth from a point in the columns along the light's path, in 4 growing steps (in cloud sizes)
+static float column_light_depth(const CloudDeck *k, const LightPath *lp, float u, float t, float h, float Hc,
+                                float sigm, float size) {
     float tl = 0, stp = size * 0.08f, ds = 0;
     for (int i = 0; i < 4; i++) {
         ds += stp;
-        float uk = up ? u : u + sx * ds / (A * t);
-        float tk = up ? t : t + sz * ds;
-        float hk = h + rise * ds;
+        float uk = lp->up ? u : u + lp->sx * ds / (A * t);
+        float tk = lp->up ? t : t + lp->sz * ds;
+        float hk = h + lp->rise * ds;
         tl += sigm * stp * column_occ(k, uk, tk, hk, Hc);
         stp *= 2.0f;
     }
@@ -372,14 +383,19 @@ static void cloud_columns(const CloudDeck *k, float u, float e, float mu, float 
     float Hc = SKYP[SKY_TOWER_H];                          // tower height, in deck heights
     float size = 1.0f / k->R;                              // a cloud's width, in deck heights
     float sigm = k->sigma * 5.0f / size;                   // extinction per deck height of path (~20 across a cloud)
+    LightPath lp = light_path(sun_up() < 0.05f);
     float t0 = Zb, t1 = Zb * (1 + Hc);                     // path along the ray (deck heights): base .. top of the slab
     float dtc = minf(size * 0.05f, (t1 - t0) / 24.0f), dt = dtc;
 
     float sunup = sun_up();
-    int up = sunup < 0.05f;                                // after sunset: lit from above by the afterglow, no lobe
-    V3 lit = slot3(SKYP, SKY_CLOUD_LIT), shade = slot3(SKYP, SKY_CLOUD_SHADE);
-    V3 litc = up ? mul(lit, 0.6f) : cloud_sunlit(sunup);
-    float ph = up ? 1.0f : cloud_phase(mu);
+    int up = sunup < 0.05f;
+    V3 shade = slot3(SKYP, SKY_CLOUD_SHADE);
+    V3 litc = cloud_sunlit(sunup);
+    float ph = cloud_phase(mu);
+    if (up) {                                              // after sunset: lit from above by the afterglow, no lobe
+        litc = mul(slot3(SKYP, SKY_CLOUD_LIT), 0.6f);
+        ph = 1.0f;
+    }
 
     V3 Ls = V(0, 0, 0);
     float Tv = 1.0f;                                       // transmittance so far
@@ -401,7 +417,7 @@ static void cloud_columns(const CloudDeck *k, float u, float e, float mu, float 
             dt = dtc;
         }
         float tau = sigm * rho * dt;
-        float tl = column_sun_depth(k, u, t, h, Hc, sigm, size, up);
+        float tl = column_light_depth(k, &lp, u, t, h, Hc, sigm, size);
         V3 Lp = column_radiance(tl, h, Hc, mu, ph, litc, shade);
         float a = 1 - expf(-tau);
         Ls = add(Ls, mul(Lp, Tv * a));

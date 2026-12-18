@@ -429,7 +429,8 @@ static void glass_dispersed(V3 *out, const MatS *m, const GlassHit *s, V3 P, V3 
         IOR_SHIFT = (ch - 1) * 0.5f * m->disp;
         float ior = m->ior + IOR_SHIFT, et = s->entering ? 1.0f / ior : ior, kk = 1 - et * et * (1 - s->ci * s->ci);
         if (kk < 0) continue;
-        V3 tdw = r2w(P, refract_dir(s->I, s->n, et, s->ci, kk));
+        V3 tdw = r2w(P, nrm(add(mul(s->I, et), mul(s->n, et * s->ci - sqrtf(kk)))));     // refract_dir, spelled
+                                                                                        // out: see shade_glass
         foot_launch(ft.w, ft.sp);
         Rng r3 = *rng;                                       // every band rolls the same dice
         float tt;
@@ -457,7 +458,9 @@ static void add_sun_glint(V3 *out, V3 P, V3 Pr, V3 n, V3 Vv, float F) {
     }
 }
 
-static V3 shade_glass(const Geo *g, const MatS *m, V3 N, V3 Ng, V3 Vv, int depth, Rng *rng) {
+// BIT-EXACT OUTPUT: GCC fuses multiply-adds (FMA) by how the code around them is laid out.  Inlined into shade(), or
+// with refract_dir in both of its refraction branches, this stage compiles to differently rounded arithmetic.
+__attribute__((noinline)) static V3 shade_glass(const Geo *g, const MatS *m, V3 N, V3 Ng, V3 Vv, int depth, Rng *rng) {
     V3 P = g->P;
     GlassHit s = glass_meet(mul(Vv, -1), N, Ng, band_ior(m));
     if (depth > 7) return sky_irr(s.n);

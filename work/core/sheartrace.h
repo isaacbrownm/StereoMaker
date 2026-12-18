@@ -22,12 +22,12 @@
 //                is asked for the surface's hit
 #ifndef SHEARTRACE_H
 #define SHEARTRACE_H
-#include <stdint.h>
 
 enum { ST_F_SHADOW = 1, ST_F_GLASS = 2, ST_F_EMIT = 4, ST_F_ALPHA = 8, ST_F_CLIP = 16, ST_F_VARY = 32, ST_F_IMPL = 64 };
 // trace modes: the closest hit of anything / any shadow caster that blocks the ray / the closest glass
 enum { ST_CLOSEST = 0, ST_SHADOW = 1, ST_GLASS = 2 };
 
+// t along the ray; (u, v): barycentric on a triangle, 0 on a sphere, the implicit function's on an implicit surface
 typedef struct { float t, u, v; int prim, copy; } st_hit;
 // A hit with a filtered primitive (ST_F_ALPHA, ST_F_CLIP or ST_F_VARY) is kept only if this returns 0.  o, d: the ray
 // mapped into the canonical scene, so o + t d is the point on the canonical primitive.
@@ -60,6 +60,7 @@ static int st_current_copy(void);
 // =====================================================================================================================
 #ifdef SHEARTRACE_IMPLEMENTATION
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -68,7 +69,7 @@ static __thread int ST_COPY;            // the copy being traced, for st_current
 // ------------------------------------------------------------------------------------------------------ vector layer
 // stv holds ST_W lanes.  stv_le / stv_lt give one bit per lane.  stv_flip(a, s) is a with its sign flipped where s is
 // negative.  stv_msub(a, b, c) = a b - c.  stv_dot is a dot product, stv_dot_size the sum of its terms' sizes (for its
-// rounding error).  st_slab(v, k, plane) is the distance along ray v to a plane across axis k.
+// rounding error).  stv_slab(v, k, plane) is the distance along ray v to planes across axis k.
 #define ST_INLINE static inline __attribute__((always_inline))
 #if defined(__AVX2__) && defined(__FMA__) && !defined(ST_PLAIN_C)
 #include <immintrin.h>
@@ -157,7 +158,7 @@ ST_INLINE stv stv_dot(stv ax, stv ay, stv az, stv bx, stv by, stv bz) {
 ST_INLINE stv stv_dot_size(stv ax, stv ay, stv az, stv bx, stv by, stv bz) {
     return stv_add(stv_abs(stv_mul(ax, bx)), stv_add(stv_abs(stv_mul(ay, by)), stv_abs(stv_mul(az, bz))));
 }
-ST_INLINE stv st_slab(const st_vray *v, int k, const float *plane) {
+ST_INLINE stv stv_slab(const st_vray *v, int k, const float *plane) {
     return _mm256_fmsub_ps(stv_load(plane), v->rd[k], v->ord[k]);
 }
 #else                                   // plain products, summed left to right
@@ -168,7 +169,7 @@ ST_INLINE stv stv_dot(stv ax, stv ay, stv az, stv bx, stv by, stv bz) {
 ST_INLINE stv stv_dot_size(stv ax, stv ay, stv az, stv bx, stv by, stv bz) {
     return stv_add(stv_add(stv_abs(stv_mul(ax, bx)), stv_abs(stv_mul(ay, by))), stv_abs(stv_mul(az, bz)));
 }
-ST_INLINE stv st_slab(const st_vray *v, int k, const float *plane) {
+ST_INLINE stv stv_slab(const st_vray *v, int k, const float *plane) {
     return stv_mul(stv_sub(stv_load(plane), v->o[k]), v->rd[k]);
 }
 #endif
@@ -596,7 +597,7 @@ ST_INLINE unsigned st_tri8(const st_tblock *k, const st_ray *r, float tmin, floa
     unsigned m = 0;
     for (int i = 0; i < 8; i += ST_W) {
         const int c = i / ST_W;
-        if (ST_W < 8 && !(lanes >> i & ST_WMASK)) {   // narrow vectors skip empty lanes (an 8 wide one never is empty)
+        if (ST_W < 8 && !(lanes >> i & ST_WMASK)) {   // 4 or 1 lanes: skip empty ones (8 at a leaf never are)
             vdet[c] = stv_set(1.0f);
             vt[c] = vu[c] = vv[c] = zero;
             continue;
@@ -711,9 +712,9 @@ ST_INLINE int st_trace_tree(const st_scene *S, const st_tree *t, int sphere, con
             stv near[8 / ST_W];
             unsigned mask = 0;
             for (int i = 0; i < 8; i += ST_W) {
-                const stv tnx = st_slab(&v, 0, b + r->nx + i), tfx = st_slab(&v, 0, b + fx + i);
-                const stv tny = st_slab(&v, 1, b + r->ny + i), tfy = st_slab(&v, 1, b + fy + i);
-                const stv tnz = st_slab(&v, 2, b + r->nz + i), tfz = st_slab(&v, 2, b + fz + i);
+                const stv tnx = stv_slab(&v, 0, b + r->nx + i), tfx = stv_slab(&v, 0, b + fx + i);
+                const stv tny = stv_slab(&v, 1, b + r->ny + i), tfy = stv_slab(&v, 1, b + fy + i);
+                const stv tnz = stv_slab(&v, 2, b + r->nz + i), tfz = stv_slab(&v, 2, b + fz + i);
                 const stv tn = stv_max(stv_max(tnx, tny), stv_max(tnz, vtmin));
                 const stv tf = stv_min(stv_min(tfx, tfy), stv_min(tfz, vbest));
                 near[i / ST_W] = tn;
@@ -810,8 +811,6 @@ static int st_trace(const st_scene *S, const float o[3], const float d[3], float
 // ------------------------------------------------------------------------------------------------------------- world
 #define ST_MAX_COPIES 40                // copies traced per ray, beyond the first
 
-typedef struct { float lo, hi, dx, rdx; int n; } st_span;     // copy n's stretch of a ray, and the ray's x there
-
 // Every copy the ray crosses, nearest first.  The copy coordinate c = X / (a Z) is monotonic along the ray where Z > 0,
 // so the copies come in order of their number.
 ST_INLINE int st_world_mode(const st_scene *S, const float o[3], const float d[3], float tmin, float best,
@@ -845,12 +844,11 @@ ST_INLINE int st_world_mode(const st_scene *S, const float o[3], const float d[3
         else nlo = nhi - ST_MAX_COPIES;
     }
 
-    // Each copy's stretch of the ray, all worked out before any is traced so that the divisions overlap (a shadow ray
-    // usually crosses every copy).  t at copy coordinate c: (c al - o.x) / (d.x - c ga).  The stretches are widened a
-    // little, so that rounding cannot open a gap between neighbours.
+    // Each copy in turn, until one starts beyond the nearest hit: its stretch of the ray (t at copy coordinate c is
+    // (c al - o.x) / (d.x - c ga)), widened a little so that rounding cannot open a gap between neighbours, then the
+    // ray mapped back by T^-n, traced over that stretch.
     const float al = A * o[2], ga = A * d[2];
-    st_span span[ST_MAX_COPIES + 1];
-    int ns = 0;
+    int found = 0;
     for (int k = 0; k <= nhi - nlo; k++) {
         int n = up ? nlo + k : nhi - k;
         float clo = fmaxf(cmin, n - CE), chi = fminf(cmax, n + CE);
@@ -862,29 +860,19 @@ ST_INLINE int st_world_mode(const st_scene *S, const float o[3], const float d[3
             hi = fminf(t1, fmaxf(ta, tb));
         }
         float mg = 2e-3f * (hi - lo) + 1e-3f * (fabsf(lo) + 1);
-        st_span *s = &span[ns++];
-        s->lo = fmaxf(t0, lo - mg);
-        s->hi = fminf(t1, hi + mg);
-        s->dx = d[0] - (float)n * ga;
-        s->rdx = st_inv(s->dx);
-        s->n = n;
-    }
+        float tl = fmaxf(t0, lo - mg), th = fminf(t1, hi + mg);
+        if (tl >= best) break;
 
-    // trace them in order, until the next one starts beyond the nearest hit
-    int found = 0;
-    for (int i = 0; i < ns; i++) {
-        const st_span *s = &span[i];
-        if (s->lo >= best) break;
-        const float oc[3] = {o[0] - (float)s->n * al, o[1], o[2]}, dc[3] = {s->dx, d[1], d[2]};
-        const float rdc[3] = {s->rdx, rd1, rd2};
+        const float oc[3] = {o[0] - (float)n * al, o[1], o[2]}, dc[3] = {d[0] - (float)n * ga, d[1], d[2]};
+        const float rdc[3] = {st_inv(dc[0]), rd1, rd2};
         st_ray r;
         st_ray_set(&r, oc, dc, rdc);
-        ST_COPY = s->n;
-        float ts = fmaxf(tmin, s->lo), b = fminf(best, s->hi);
+        ST_COPY = n;
+        float ts = fmaxf(tmin, tl), b = fminf(best, th);
         st_hit hh;
         if (!st_trace_scene(S, &r, ts, &b, mode, &hh)) continue;
         *h = hh;
-        h->copy = s->n;
+        h->copy = n;
         if (mode == ST_SHADOW) return 1;
         best = b;
         found = 1;

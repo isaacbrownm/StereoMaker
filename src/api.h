@@ -180,7 +180,7 @@ int st_geometry(int ntri, const float *tri, const float *tnrm, const int *tmat, 
     free(pmx);
     free(pc);
 
-    SCN = st_build(NTRI, TV, NSPH, SPH, PF, 0);
+    SCN = st_build(NTRI, TV, NSPH, SPH, PF);
     world_setup(SCN, BMIN, BMAX, CEXT);
     // BUG(next step): the new SCN gets no implicit callback; calling st_geometry again without st_implicits loses them
     return st_nodes(SCN);
@@ -222,7 +222,7 @@ int st_visible_geometry(int ntri, const float *tri, int nsph, const float *sph) 
         cext = maxf(cext, (fabsf(c[0]) + c[3]) / (A * maxf(c[2] - c[3], 1.0f)) + 0.02f);
     }
     bmn[2] = slab_near(bmn[2]);
-    SCNV = st_build(NTRI, TVV, NSPH, SPHV ? SPHV : SPH, PF, 0);
+    SCNV = st_build(NTRI, TVV, NSPH, SPHV ? SPHV : SPH, PF);
     world_setup(SCNV, bmn, bmx, cext);
     if (NIMP) st_set_implicit(SCNV, impl_hit, 0);
     return st_nodes(SCNV);
@@ -749,7 +749,7 @@ void st_probe(int ntri, const float *tri, int pw, int ph, float w, float h, floa
         tri_edges(tri + (size_t)i * 9, tv + (size_t)i * 9);
         fl[i] = ST_F_SHADOW;
     }
-    st_scene *sc = st_build(ntri, tv, 0, 0, fl, 0);
+    st_scene *sc = st_build(ntri, tv, 0, 0, fl);
     #pragma omp parallel for schedule(dynamic, 4)
     for (int j = 0; j < ph; j++) for (int i = 0; i < pw; i++) {
         float x = (i + 0.5f) * w / pw, y = (j + 0.5f) * h / ph;
