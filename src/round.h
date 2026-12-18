@@ -860,6 +860,7 @@ static __attribute__((noinline)) void round_auto(void) {
     int any = 0;
     for (int q = 0; q < NRH && !any; q++) any = RHA[q] > 0;
     if (!any) round_set(0);
+    else if (FG) st_fog_grid(FG_NC, FG_NY, FG_NS, FG_S0, FG_S1);    // the fog grid was made on the world before
 }
 
 static int round_set(const float *p) {

@@ -114,7 +114,14 @@ static float vols_at(V3 P) {
 // ------------------------------------------------------------------------------------------------------------------
 // THE WHOLE MEDIUM: the height fog plus the volumes.
 
-static inline float hfog_sig(V3 P) { return HFOG_ON ? fog_density(P) * FOGP[FOG_DENSITY] : 0; }
+// Where the water is real (cw_round_water) the mist hugs the real plane, so a visible-world cell reads its height at its
+// real point: read at the visible point, the cells between the visible water and the plane y = WY count as under
+// water and get the full mist.  (Out of line: inlined, it changes how the callers fuse their arithmetic.)
+static __attribute__((noinline)) float fog_density_rw(V3 P) { return fog_density(cw_real(P)); }
+static inline float hfog_sig(V3 P) {
+    if (!HFOG_ON) return 0;
+    return (cw_round_water() ? fog_density_rw(P) : fog_density(P)) * FOGP[FOG_DENSITY];
+}
 
 // extinction, scattering (per channel) and emission at P, per engine unit
 static void medium_at(V3 P, float *sig, V3 *scat, V3 *emis) {
@@ -368,6 +375,7 @@ static void fog_step(int k, int ns, float s0, float s1, float *K) {
     K[3] = ts;
 }
 
+// (st_round by default, building the visible world at the render, builds this grid again on it: round_auto)
 void st_fog_grid(int nc, int ny, int ns, float s0, float s1) {
     if (LG_DIRTY) lgrid_build();
     free(FG);
