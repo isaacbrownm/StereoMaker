@@ -415,6 +415,9 @@ static float fit_sep(float d) {
     return SC.E * (1 - SC.D / v);
 }
 
+// the width the picture repeats over, sideways, at distance z (metres): what lies farther apart meets copies
+static float repeat_width(float z) { return fit_sep(SC.s * z) * z / SC.D; }
+
 // the box of a thing (metres)
 static void thing_box(const Thing *t, V3 *mn, V3 *mx) {
     *mn = V(1e30f, 1e30f, 1e30f);
@@ -538,12 +541,14 @@ static void fit_groups(int *g, V3 *gmn, V3 *gmx) {
 
 // how much wider than the stereogram allows group r is (its picture width over the repeat at its near side)
 static float group_excess(V3 mn, V3 mx) {
-    float z = maxf(mn.z, 0.05f), rep = fit_sep(SC.s * z);
-    return rep > 0 ? (mx.x - mn.x) * SC.D / z / (FIT_WIDTH * rep) : 0;
+    float rep = repeat_width(maxf(mn.z, 0.05f));
+    return rep > 0 ? (mx.x - mn.x) / (FIT_WIDTH * rep) : 0;
 }
 
-// report what lies outside the frame (once the camera and the sizes are final)
+// report the repeat, and what lies outside the frame (once the camera and the sizes are final)
 static void fit_frame(void) {
+    say("note", "the picture repeats sideways every %.2f m at %.0f m and every %.1f m at %.0f m: arrange things in "
+        "depth, each within that width of x = 0", repeat_width(SC.Zn), SC.Zn, repeat_width(4 * SC.Zn), 4 * SC.Zn);
     float tb = (SC.h - SC.YH) / SC.D, tt = SC.YH / SC.D, ts = 0.5f * SC.w / SC.D;  // the tangents to the edges
     for (int i = 0; i < SC.nth; i++) {
         Thing *t = &SC.th[i];

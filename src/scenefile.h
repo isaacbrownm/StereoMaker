@@ -4,19 +4,21 @@
 //     picture 1920 1080
 //     mood dusk
 //     ground grass
-//     water level=-0.3 lilies=0.3
+//     water level=-0.3 shore=14 lilies=0.3
 //     mountains distance=600 height=120 snow=0.6
-//     box name=house at=-2,14 size=3,2.5,3 material=plaster turn=20
-//     sphere name=orb at=1,0.8,9 radius=0.4 material=glass
-//     lamp at=0.5,1.2,8 color=candle brightness=2 bulb=yes
-//     model file=duck.glb at=2,8 size=0.5
+//     sphere name=orb at=0.1,0.35,7 radius=0.15 material=marble
+//     lamp at=-0.2,0.25,9 color=candle brightness=0.3
+//     box name=hut at=0,11 size=0.5,0.4,0.5 material=wood turn=20
+//     rock at=0.2,-0.3,25 size=1.5,1,1.2
+//     model file=duck.glb at=0.1,5 size=0.2
 //
 // The first word says what the line is; the rest are key=value pairs (or, for a few, plain values).  Lengths may
 // carry a unit (30cm, 2m, 1.5km; metres if none).  at=x,z stands a thing on the ground; at=x,y,z sets the height of
 // its base.  x is to the right, z away from the viewer (who stands at x = 0, z = 0), y up.  Every thing takes name=,
 // material=, color=, turn= (degrees to the right), tilt=, roll= and fit=shrink|join|keep.  A line that cannot be
-// read is reported with its number and skipped, so one mistake never costs the whole picture.  docs/scenes.md lists
-// every word.
+// read is reported with its number and skipped, so one mistake never costs the whole picture.  The picture repeats
+// sideways, every few tenths of a metre near the viewer (the report gives the widths), so a scene is arranged in
+// depth, near x = 0.  docs/scenes.md lists every word.
 
 #define MAX_ARGS 24
 
