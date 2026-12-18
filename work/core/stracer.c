@@ -1,0 +1,52 @@
+// stracer.c - a stereogram-native ray tracer.
+//
+// THE IDEA
+// A wallpaper autostereogram (viewed wall-eyed) repeats every depth at its own separation: a point at depth Z behind the
+// picture is seen by the two eyes s(Z) = E Z / (D + Z) pixels apart (E = eye separation, D = viewing distance, both in
+// picture pixels).  The 3D world such a picture shows is therefore invariant under the shear
+//        T : (X, Y, Z) -> (X + a Z, Y, Z),        a = E / D,
+// because T moves a point's position in the picture by exactly one separation.  So the scene is modelled once (the
+// canonical copy) and the world is the whole family of sheared copies T^n(scene).  Every ray - from the eye, toward a
+// light, off a mirror, through glass - is traced against that whole world: to test copy n the ray is mapped by T^-n (a
+// linear map, so the ray parameter t is unchanged) and tested against one BVH of the canonical scene.  Light, shadow and
+// reflection may therefore cross between depths and still agree in every repeat.
+//
+// SHADING ONCE, REUSED EVERYWHERE
+// Every point the eye sees has a representative in the central repeat (domain 0: copy coordinate c = X / (a Z) in
+// [-1/2, 1/2)).  A pixel's colour is the shading of that representative, so every repeat shows identical light and the
+// copies fuse exactly.  Shading near a domain edge is blended with the neighbouring copy's (a partition of unity in c),
+// which makes the lighting seamless across repeat boundaries even though a shear is not a rigid motion.  Within each
+// sample row the central repeat is shaded first; every other sample looks its colour up there (falling back to shading
+// it directly where the two views differ: half-occlusions).
+//
+// MIRRORS WITH DEPTH
+// A horizontal water plane commutes with T, so a reflection can be placed at the depth of its virtual image (under the
+// water, exactly as far away as the thing reflected): mirror samples carry the separation of the reflected point.
+//
+// Coordinates: X right, Y down, Z into the picture.  Cyclopean eye at (0, 0, -D).  Picture pixel (x, y) lies at
+// (x - XC, y - YH, 0): YH is the horizon row (the camera looks level).  World units = picture pixels at the picture plane.
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <omp.h>
+#define SHEARTRACE_IMPLEMENTATION
+#include "sheartrace.h"
+
+#include "vec.h"
+#include "noise.h"
+#include "scene.h"
+#include "implicit.h"
+#include "world.h"
+#include "sky.h"
+#include "material.h"
+#include "light.h"
+#include "bounce.h"
+#include "water.h"
+#include "render.h"
+#include "media.h"
+#include "caustics.h"
+#include "api.h"
+#include "denoise.h"
