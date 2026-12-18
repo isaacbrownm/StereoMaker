@@ -756,6 +756,8 @@ static int round_build(void) {
             rh_bound_sphere(NTRI + j, S, SPHV + (size_t)j * 4);
             flags[NTRI + j] |= ST_F_IMPL;
             RH_SPH = 1;
+        } else if (PF[NTRI + j] & ST_F_IMPL) {      // an implicit is marched in modelled space: its bound stays there
+            memcpy(SPHV + (size_t)j * 4, S, sizeof(float) * 4);
         } else {                                    // the global map at its centre, as a similarity about the eye
             float d = maxf(S[2] - EYEP.z, 1e-3f), k = glob_vis_d(d) / d;
             V3 C = add(EYEP, mul(sub(V(S[0], S[1], S[2]), EYEP), k));
