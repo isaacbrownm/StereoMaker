@@ -502,7 +502,13 @@ __attribute__((noinline)) static V3 shade_glass(const Geo *g, const MatS *m, V3 
     Foot ft = { f.w, f.sp * s.eta - kap * fh * (1 - s.eta) };
 
     foot_launch(fr.w, fr.sp);
-    V3 rc = trace_rad(Pr, r2w(P, refl(s.I, s.n)), depth + 1, rng, 0);
+    V3 rdw = r2w(P, refl(s.I, s.n));
+    float tr;
+    V3 rc = trace_rad(Pr, rdw, depth + 1, rng, &tr);
+    if (!s.entering && tr < 1e29f) {                   // reflected inside: it crosses the glass, tinted as it goes
+        if (WARP) tr = real_len(Pr, add(Pr, mul(rdw, tr)));
+        rc = vm(rc, beer(m->absorb, tr));
+    }
     V3 Fc = glass_Fc(m, &s);
     V3 out = vm(rc, Fc);
     if (s.k >= 0 && m->disp > 0 && !IOR_SPLIT && depth == 0) {
