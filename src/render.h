@@ -599,9 +599,12 @@ static void row_shade_central(Row *r) {
     for (int i = 0; r->nsheer && i < r->N; i++) {
         const Samp *b = &r->B[i];
         if (b->kind == SK_NONE || !(is_sky(b) || b->m == 0)) continue;
-        if (is_sky(b)) r->CB[i] = sky_col(b, r->y);
-        else shade_own(r, b, &r->CB[i]);
-        r->nshaded++;           // BUG(next step): counts the sky behind a veil as shaded, unlike the loop above (stats)
+        if (is_sky(b)) {
+            r->CB[i] = sky_col(b, r->y);
+        } else {
+            shade_own(r, b, &r->CB[i]);
+            r->nshaded++;
+        }
     }
 }
 // stage 3: every other repeat looks its light up in the central one (L: the row's samples, or what they see
