@@ -10,6 +10,7 @@ static int OPT_WARP;                // per-eye optics under depth compression to
 #define OPTW (!WARP || OPT_WARP)    // per-eye optics are allowed
 static int CW;                      // compression in two worlds
 static __thread int VIS_FIRST;      // the next trace_rad starts in the visible world (CW)
+static __thread int TR_VIS;         // the ray being traced is in the visible world (its filters read the modelled one)
 static float *KH;                   // per primitive: the scale about the eye of a shape-preserving thing (0: none)
 static int NKH;
 
@@ -425,6 +426,19 @@ static int filter_sheer(int p, float t, float u, float v, const float o[3], cons
     return hash_unit(h) < sheer_open(p, u, v, 1);
 }
 
+// Two worlds: a visible triangle's (u, v) are not its modelled triangle's (neither a warp nor a homology is affine
+// along it), so a cut-out read there slides over the surface.  It is read where the eye ray meets the modelled
+// triangle, as the surface's light is.  (o, d, t: the ray in the canonical frame of the copy it is tested in.)
+static int eye_ray_on_triangle(const float *T, V3 Pc, float *pu, float *pv, V3 *P);
+static void alpha_uv_modelled(int p, float t, const float o[3], const float d[3], float *u, float *v) {
+    float ur = *u, vr = *v;
+    V3 P;
+    if (eye_ray_on_triangle(TV + (size_t)p * 9, ray_point(o, d, t), &ur, &vr, &P)) {
+        *u = ur;
+        *v = vr;
+    }
+}
+
 // alpha-tested primitives: phantoms (met by the eye's first ray only), sheer surfaces, cut-outs
 static int filter_alpha(int p, float t, float u, float v, const float o[3], const float d[3]) {
     if (PHANTOM && mat_phantom(p) > 0) return !PH_EYE;
@@ -437,8 +451,9 @@ static int engine_filter(void *user, int p, float t, float u, float v, const flo
     unsigned char f = PF[p];
     if ((f & ST_F_VARY) && filter_vary(p, t, o, d)) return 1;
     if ((f & ST_F_CLIP) && filter_clip(t, o, d)) return 1;
-    if (f & ST_F_ALPHA) return filter_alpha(p, t, u, v, o, d);
-    return 0;
+    if (!(f & ST_F_ALPHA)) return 0;
+    if (TR_VIS && CW && p < NTRI) alpha_uv_modelled(p, t, o, d, &u, &v);
+    return filter_alpha(p, t, u, v, o, d);
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -450,7 +465,10 @@ typedef st_hit Hit;
 static inline int trace(const st_scene *s, V3 o, V3 d, float tmin, float tmax, int mode, Hit *h) {
     float oo[3] = {o.x, o.y, o.z};
     float dd[3] = {d.x, d.y, d.z};
-    return st_world(s, oo, dd, tmin, tmax, mode, h);
+    TR_VIS = s == SCNV;
+    int hit = st_world(s, oo, dd, tmin, tmax, mode, h);
+    TR_VIS = 0;
+    return hit;
 }
 
 static inline const st_scene *eye_scene(void) { return SCNV ? SCNV : SCN; }
