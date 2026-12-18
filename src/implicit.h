@@ -39,7 +39,7 @@ typedef struct {
     int mn[2], mp[2]; float mr[2];   // MORPH: node, parameter and change per copy (node -1: none)
 } ImpObj;
 static int NIMP; static ImpObj *IMPO; static float *IMPP;    // the objects, and their programs (IMPN floats a node)
-static int *SPHI;                    // per sphere, its implicit object (-1: none)
+static int *SPHI, NSPHI;             // per sphere (NSPHI of them), its implicit object (-1: none)
 static long IMP_STEPS, IMP_CALLS;    // march statistics (st_implicit_stats)
 // stereo space: the march's ray direction (when IMP_DIRL), and |J d| / L, how much the field moves along it
 static __thread int IMP_DIRL; static __thread V3 IMP_DIR; static __thread float IMP_JD;
@@ -388,7 +388,10 @@ static inline V3 oct_dec(float u, float v) {
     return nrm(n);
 }
 
-static inline int imp_of(int prim) { return (SPHI && prim >= NTRI && prim < NPRIM) ? SPHI[prim - NTRI] : -1; }
+// the implicit object a primitive bounds (-1: none); a table made for another set of spheres serves none
+static inline int imp_of(int prim) {
+    return (NSPHI == NSPH && prim >= NTRI && prim < NPRIM) ? SPHI[prim - NTRI] : -1;
+}
 static V3 imp_normal(int k, V3 p) {
     const float *P = IMPP + IMPO[k].off; float h = imp_eps(p.z, IMPO[k].prec);
     float a = ie(P, 0, V(p.x + h, p.y - h, p.z - h), 0), b = ie(P, 0, V(p.x - h, p.y - h, p.z + h), 0);
@@ -400,7 +403,7 @@ static V3 imp_normal(int k, V3 p) {
 static int impl_hit(void *user, int prim, const float o[3], const float d[3], float tmin, float tmax, int mode,
                     float *t, float *u, float *v) {
     (void)user; (void)mode;
-    int j = prim - NTRI, k = SPHI ? SPHI[j] : -1; if (k < 0) return 0;
+    int j = prim - NTRI, k = imp_of(prim); if (k < 0) return 0;
     const ImpObj *ob = &IMPO[k]; const float *P = IMPP + ob->off;
     if (ob->mn[0] >= 0) imp_morph(k, st_current_copy() + VOFF); else IM_MN0 = IM_MN1 = -1;
     V3 O = V(o[0], o[1], o[2]), Dv = V(d[0], d[1], d[2]), C = V(SPH[j * 4], SPH[j * 4 + 1], SPH[j * 4 + 2]);
@@ -448,11 +451,19 @@ static float imp_trap(int k, V3 p, int copy) {
     float tr = 0.5f; ie(IMPP + IMPO[k].off, 0, p, &tr); return clampf(tr, 0, 1);
 }
 
+// Both worlds (modelled and visible) trace the implicit surfaces.  The table survives a new st_geometry with the same
+// spheres; with other spheres it serves none until st_implicits sends one for them.
+static void implicit_attach(void) {
+    st_implicit_fn f = NIMP > 0 && NSPHI == NSPH ? impl_hit : 0;
+    if (SCN) st_set_implicit(SCN, f, 0);
+    if (SCNV) st_set_implicit(SCNV, f, 0);
+}
 // API: n objects (16 floats each: off, kstep, prec, colA[3], colB[3], tgam, 6 spare), np nodes of program,
 // sphi: per sphere (NSPH), its implicit object or -1.  Call after st_geometry.
 void st_implicits(int n, const float *objs, int np, const float *prog, const int *sphi) {
     free(IMPO); free(IMPP); free(SPHI); IMPO = 0; IMPP = 0; SPHI = 0; NIMP = n;
-    if (n <= 0) { if (SCN) st_set_implicit(SCN, 0, 0); return; }
+    NSPHI = 0;
+    if (n <= 0) { implicit_attach(); return; }
     IMPO = calloc((size_t)n, sizeof(ImpObj));
     for (int i = 0; i < n; i++) {
         const float *q = objs + i * 16; ImpObj *ob = &IMPO[i];
@@ -472,8 +483,8 @@ void st_implicits(int n, const float *objs, int np, const float *prog, const int
         }
     }
     IMPP = malloc(sizeof(float) * IMPN * (size_t)np); memcpy(IMPP, prog, sizeof(float) * IMPN * (size_t)np);
-    SPHI = malloc(sizeof(int) * (size_t)(NSPH + 1)); memcpy(SPHI, sphi, sizeof(int) * (size_t)NSPH);
-    if (SCN) st_set_implicit(SCN, impl_hit, 0);
+    SPHI = malloc(sizeof(int) * (size_t)(NSPH + 1)); memcpy(SPHI, sphi, sizeof(int) * (size_t)NSPH); NSPHI = NSPH;
+    implicit_attach();
 }
 
 // tools: the march's call and step counts since the last call (then reset)

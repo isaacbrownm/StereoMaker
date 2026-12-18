@@ -197,7 +197,7 @@ int st_geometry(int ntri, const float *tri, const float *tnrm, const int *tmat, 
 
     SCN = st_build(NTRI, TV, NSPH, SPH, PF);
     world_setup(SCN, BMIN, BMAX, CEXT);
-    // BUG(next step): the new SCN gets no implicit callback; calling st_geometry again without st_implicits loses them
+    implicit_attach();
     return st_nodes(SCN);
 }
 
@@ -239,7 +239,7 @@ int st_visible_geometry(int ntri, const float *tri, int nsph, const float *sph) 
     bmn[2] = slab_near(bmn[2]);
     SCNV = st_build(NTRI, TVV, NSPH, SPHV ? SPHV : SPH, PF);
     world_setup(SCNV, bmn, bmx, cext);
-    if (NIMP) st_set_implicit(SCNV, impl_hit, 0);
+    implicit_attach();
     return st_nodes(SCNV);
 }
 

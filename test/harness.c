@@ -1,5 +1,6 @@
 // harness.c - renders a set of small test scenes through the exported st_* API and writes every buffer to a file,
-// so two builds of the library can be compared bit for bit.  Usage: harness <scene 0..6> <out.bin>
+// so two builds of the library can be compared bit for bit.  Usage: harness <scene 0..7> <out.bin>
+// Scene 7 is scene 4 with the geometry sent again after the implicit surfaces: it must render the same.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,7 +65,8 @@ static void box(float x0, float y0, float z0, float x1, float y1, float z1, int 
 }
 
 int main(int argc, char **argv) {
-    int scene = argc > 1 ? atoi(argv[1]) : 0;
+    int scene = argc > 1 ? atoi(argv[1]) : 0, rebuild = scene == 7;
+    if (rebuild) scene = 4;
     float E = W / 7.0f, D = 12 * E;
     st_camera(W, H, E, D, W / 2.0f, H * 0.35f);
 
@@ -158,6 +160,7 @@ int main(int argc, char **argv) {
         prog[32] = 81; prog[35] = -1.8f; prog[36] = 0.25f; prog[37] = 1; prog[38] = 6;           // mandelbox
         int sphi[3] = {-1, -1, 0};
         st_implicits(1, obj, 3, prog, sphi);
+        if (rebuild) st_geometry(NT, TRI, TNM, TMAT, TOBJ, 3, sph, smat, sobj, PFL, TUV);
     }
     if (scene == 5) {                                                  // depth warp in two worlds, presence and tints
         st_warp_cw(0.6f, 0);
