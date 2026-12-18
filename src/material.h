@@ -337,8 +337,7 @@ static void normal_map(const float *M, const Geo *g, V3 Vv, float graze, V3 *N) 
 
 // per-copy appearance: this object's colour and glow in this copy of the world (see PER-COPY WORLDS)
 static void copy_tint(const Geo *g, MatS *m) {
-    if (!OTINT || g->obj < 0 || g->obj >= NOBJ_P || !(OVARY[g->obj] & OV_TINT)) return;
-    // BUG(next step): OTINT is sized by st_set_tint's own nobj, but this lookup is bounded only by NOBJ_P
+    if (!OTINT || g->obj < 0 || g->obj >= NOBJ_P || g->obj >= NOBJ_T || !(OVARY[g->obj] & OV_TINT)) return;
     const float *T = OTINT + ((size_t)g->obj * 64 + copy_slot(g->copy + VOFF)) * 6;
     m->alb = vm(m->alb, V(T[0], T[1], T[2]));
     m->emis = vm(m->emis, V(T[3], T[4], T[5]));

@@ -526,9 +526,11 @@ void st_set_presence(int nobj, const uint64_t *masks, const unsigned char *vary)
 void st_set_tint(int nobj, const float *tint) {
     free(OTINT);
     OTINT = 0;
+    NOBJ_T = 0;
     if (nobj <= 0 || !tint) return;
     OTINT = malloc(sizeof(float) * (size_t)nobj * 64 * 6);
     memcpy(OTINT, tint, sizeof(float) * (size_t)nobj * 64 * 6);
+    NOBJ_T = nobj;
 }
 
 // per light: the object it belongs to (-1: none), so it comes and goes with it

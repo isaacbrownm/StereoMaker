@@ -221,6 +221,7 @@ static int NOBJ_P;                  // objects with a presence mask
 static uint64_t *OPRES;             // per object: its presence mask
 static unsigned char *OVARY;        // per object: how it varies per copy (OV_ bits)
 static float *OTINT;                // per object x 64 copies: albedo tint (3) and glow gain (3)
+static int NOBJ_T;                  // objects in OTINT
 static int *LOBJ;                   // per light: the object it belongs to (-1: none), so it comes and goes with it
 static int NLOBJ;
 static int PERCOPY;                 // 1: every copy is shaded in its own world (no light borrowed from the twin)
