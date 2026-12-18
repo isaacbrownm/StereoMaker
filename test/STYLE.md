@@ -23,6 +23,7 @@ Goal: code that is extremely easy to read, with no mess, and output that only ch
 ## Proving a change safe
     test/check.sh <ref dir>              # all of the below in one go
     test/coretest.c                      # the ray core against brute force (see its header for the build line)
+    test/unittest.c                      # single engine functions at edge cases the renders only reach by chance
     test/run.sh <src dir> <out dir>      # builds the .so from <src dir>/stracer.c, renders all 36 test scenes
     test/compare.sh <ref dir> <out dir>  # bit for bit, plus the exported symbol list (test/symbols.expected)
 The scenes: `harness.c` (11: the basic features), `xharness.c` (14: water with fog and lamps, warp, denoisers,

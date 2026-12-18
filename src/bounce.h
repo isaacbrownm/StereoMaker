@@ -209,7 +209,7 @@ static V3 bsdf_sample(const MatS *m, V3 N, V3 Ng, V3 Vv, int spec_ok, float u1, 
     if (ps > 0 && ps < 1) ps = clampf(ps, 0.1f, 0.9f);
     V3 t, b;
     basis(N, &t, &b);
-    if (u3 >= ps) {
+    if (ps < 1 && u3 >= ps) {                           // (u3 can round to 1: a pure metal has no diffuse lobe)
         float r = sqrtf(u1), ph = 2 * PI * u2;
         *L = add(circle_pt(t, b, r, ph), mul(N, sqrtf(maxf(0, 1 - u1))));
         if (dot(*L, Ng) <= 0) return V(0, 0, 0);

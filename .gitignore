@@ -1,3 +1,5 @@
 ref*/
 out*
 *.so
+*.zip
+*.bundle
