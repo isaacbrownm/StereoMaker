@@ -1,15 +1,15 @@
 // stracer.c - a stereogram-native ray tracer.
 //
 // THE IDEA
-// A wallpaper autostereogram (viewed wall-eyed) repeats every depth at its own separation: a point at depth Z behind the
-// picture is seen by the two eyes s(Z) = E Z / (D + Z) pixels apart (E = eye separation, D = viewing distance, both in
-// picture pixels).  The 3D world such a picture shows is therefore invariant under the shear
+// A wallpaper autostereogram (viewed wall-eyed) repeats every depth at its own separation: a point at depth Z behind
+// the picture is seen by the two eyes s(Z) = E Z / (D + Z) pixels apart (E = eye separation, D = viewing distance,
+// both in picture pixels).  The 3D world such a picture shows is therefore invariant under the shear
 //        T : (X, Y, Z) -> (X + a Z, Y, Z),        a = E / D,
 // because T moves a point's position in the picture by exactly one separation.  So the scene is modelled once (the
 // canonical copy) and the world is the whole family of sheared copies T^n(scene).  Every ray - from the eye, toward a
-// light, off a mirror, through glass - is traced against that whole world: to test copy n the ray is mapped by T^-n (a
-// linear map, so the ray parameter t is unchanged) and tested against one BVH of the canonical scene.  Light, shadow and
-// reflection may therefore cross between depths and still agree in every repeat.
+// light, off a mirror, through glass - is traced against that whole world: to test copy n the ray is mapped by T^-n
+// (a linear map, so the ray parameter t is unchanged) and tested against one BVH of the canonical scene.  Light,
+// shadow and reflection may therefore cross between depths and still agree in every repeat.
 //
 // SHADING ONCE, REUSED EVERYWHERE
 // Every point the eye sees has a representative in the central repeat (domain 0: copy coordinate c = X / (a Z) in
@@ -24,7 +24,26 @@
 // water, exactly as far away as the thing reflected): mirror samples carry the separation of the reflected point.
 //
 // Coordinates: X right, Y down, Z into the picture.  Cyclopean eye at (0, 0, -D).  Picture pixel (x, y) lies at
-// (x - XC, y - YH, 0): YH is the horizon row (the camera looks level).  World units = picture pixels at the picture plane.
+// (x - XC, y - YH, 0): YH is the horizon row (the camera looks level).  World units = picture pixels at the picture
+// plane.
+//
+// THE PARTS (a unity build: each is included once, in this order, and may use anything defined before it)
+//   sheartrace.h  the ray core: one BVH of the canonical scene, traced through every sheared copy
+//   vec.h         vectors, scalar helpers, hashes, random numbers
+//   noise.h       gradient noise and fbm (periodic in x so patterns join their copies); Perlin for the Python side
+//   scene.h       every scene array and setting, and the named slots of the parameter arrays
+//   implicit.h    signed distance fields, sphere-traced inside sheartrace
+//   world.h       depth compression, two worlds, image textures, the hit filter, tracing, hit geometry
+//   sky.h         the sky: gradient, panorama, clouds, stars, sky irradiance
+//   material.h    material evaluation, the BRDF, shadows, mirror surfaces
+//   light.h       sphere lights and their copies, direct light
+//   bounce.h      reflection, refraction, the path tracer, shade()
+//   water.h       the water mirror, the eye sample record, the floating layer, the light of a sample's twin
+//   media.h       height fog and volumes, carried by a froxel grid; the fog in front of each sample
+//   render.h      what each eye sample sees, light shared between repeats, highlights, edges: one sample row
+//   caustics.h    a photon map of sunlight through glass and off mirrors
+//   api.h         the exported st_* functions (ctypes)
+//   denoise.h     the bounce-light denoiser, in twin space
 
 #include <math.h>
 #include <stdlib.h>
@@ -45,8 +64,8 @@
 #include "light.h"
 #include "bounce.h"
 #include "water.h"
-#include "render.h"
 #include "media.h"
+#include "render.h"
 #include "caustics.h"
 #include "api.h"
 #include "denoise.h"

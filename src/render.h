@@ -1,5 +1,5 @@
 // render.h - from eye samples to pixels: what each sample sees, its light (shaded, looked up, or kept), highlights,
-// edge anti-aliasing, fog, one row at a time.  Part of stracer.c (a unity build): included in order, never on its own.
+// edge anti-aliasing, fog, one row at a time.
 
 static float CL_HC = -1;            // the cloud deck's height above the eye, engine units (-1: no deck)
 static float HL_DISP = 1.0f;        // highlight disparity: the eye shift that re-aims each sample's highlights (0: off)
@@ -7,13 +7,6 @@ static int AA_EDGE;                 // edge anti-aliasing: 0 off, 2 or 4 times t
 static int AA_BORROW = 1;           // edge samples may borrow light from the regular samples beside them
 static long ST_SHADED, ST_REUSED, ST_MISS, ST_CACHED;      // render statistics (st_render_aux)
 static __thread int PH_DEPTH;       // 1 while tracing what lies behind a phantom
-
-// the fog's grid and per-row table: media.h's state, built and applied there (fog_col below applies it)
-static float *FG;
-static int FG_NK;                              // steps of separation
-static float FG_DS;                            // nodes every FG_DS of separation
-static float *FGK;                             // per step: depth covered, 1 / separation, grid slot and weight in s
-static V3 fog_apply(const float *ft, V3 col, float sep, float x);
 
 // ------------------------------------------------------------------------------------------------------------------
 // THE CLOUD DECK IN DEPTH.  Real clouds are kilometres away: their binocular disparity is nil, and a stereogram that
@@ -45,15 +38,12 @@ static int cloud_on_deck(V3 d, int water, float tw, float *sep) {
     if (e < 0.004f) return 0;
     V3 P = add(EYEP, mul(d, deck_dist(e, water, tw)));
     if (P.z <= 1) return 0;
-    int type = (int)SKYP[SKY_CLOUD_TYPE];
-    float Zh = maxf(SKYP[SKY_DECK_H] > 0 ? SKYP[SKY_DECK_H] : 1.0f, 0.05f) / maxf(e, 0.003f);
-    float R = SKYP[SKY_CLOUD_R] > 0 ? SKYP[SKY_CLOUD_R] : 2.5f;
-    float soft = maxf(SKYP[SKY_CLOUD_SOFT], 0.05f);
-    CL_FLAT = SKYP[SKY_TOWER_H] > 0 && type != 3;
-    float den = cloud_dens(copyc(P), Zh, type, SKYP[SKY_CLOUD_SEED], R, SKYP[SKY_CLOUD_COVER], soft);
+    CloudDeck k = cloud_deck();
+    float Zh = deck_height() / maxf(e, 0.003f);
+    CL_FLAT = SKYP[SKY_TOWER_H] > 0 && k.type != 3;
+    float den = cloud_dens(copyc(P), Zh, k.type, k.seed, k.R, k.cov, k.soft);
     CL_FLAT = 0;
-    float sigma = SKYP[SKY_CLOUD_SIGMA] > 0 ? SKYP[SKY_CLOUD_SIGMA] : 4.0f;
-    float tv = sigma * den * (type == 3 ? 0.25f : 1.0f);
+    float tv = k.sigma * den * (k.type == 3 ? 0.25f : 1.0f);
     // SKY_DOME: the clear sky between the clouds lies on the deck too, so the sky is one continuous surface receding to
     // the horizon instead of a sheet with holes onto infinity (every hole edge mixed two depths in the eyes' matching
     // window and locked onto the cloud's).  Not in water, which keeps its sky on the surface.
@@ -77,9 +67,10 @@ static V3 sky_along(V3 I, float x0, float y, int mirror, int mm, float my, float
         return mirror_color(&mr, I, Nw, sky_dirx(rd, 1, proc, 0));
     }
     // the water: the incident ray through the canonical position, reflected off a rippled mirror
+    Mir wm = water_mirror();
     V3 Nw = water_normal((x0 - XC) / sp, y);
     V3 rd = nrm(clamp_refl(refl(I, Nw), -1.0f));
-    return water_color(I, Nw, sky_dirx(rd, 1, proc, 0));
+    return mirror_color(&wm, I, Nw, sky_dirx(rd, 1, proc, 0));
 }
 // the sky at picture point (x0, y) of one repeat; a cloud on the deck takes its own canonical point's copy coordinate
 static V3 shade_sky1(float x0, float y, int mirror, int mm, float my) {
@@ -104,7 +95,7 @@ static V3 shade_sky(float x0, float y, int mirror, int mm, float my) {
     V3 out = V(0, 0, 0);
     float ws = 0;
     for (int k = -1; k <= 1; k++) {
-        float w = smooth01((0.5f + B - fabsf(u + k)) / (2 * B));
+        float w = pwin_b(u + k, B);
         if (w <= 1e-4f) continue;
         out = add(out, mul(shade_sky1(x0 + k * sp, y, mirror, mm, my), w));
         ws += w;
@@ -259,8 +250,7 @@ static inline PrimPt prim_pt(const Hit *h, V3 P) {
 static int see_reflection(Samp *s, V3 P, float sg, V3 rd) {
     V3 o = add(P, V(0, sg * eps_at(P), 0));
     Hit h;
-    int hit = CW ? eye_trace(o, rd, 0, 1e9f, ST_CLOSEST, &h) : world_trace(o, rd, 0, 1e9f, ST_CLOSEST, &h);
-    if (!hit) return 0;
+    if (!trace(CW ? eye_scene() : SCN, o, rd, 0, 1e9f, ST_CLOSEST, &h)) return 0;
     V3 R = add(P, mul(rd, h.t));
     s->kind = SK_MIRROR;
     s->refl = prim_pt(&h, R);
@@ -332,7 +322,7 @@ static void eye_sample_from(float x, float y, Samp *s, float tmin, int sheer) {
     SHEER_HIT = sheer;
     PH_EYE = PHANTOM && !PH_DEPTH;
     Hit h;
-    int hit = eye_trace(EYEP, d, tmin, minf(1e9f, tw), ST_CLOSEST, &h) && h.t < tw;
+    int hit = trace(eye_scene(), EYEP, d, tmin, minf(1e9f, tw), ST_CLOSEST, &h) && h.t < tw;
     SHEER_HIT = 0;
     PH_EYE = 0;
     if (hit && PHANTOM && !PH_DEPTH && mat_phantom(h.prim) > 0) {
@@ -388,16 +378,16 @@ static inline int same_here(const Samp *a, const Samp *s) { return same_seen(a, 
 
 // sees a lustre object or material (kept out of the soft lock)
 static inline int samp_lustre(const Samp *s) {
-    if (OVARY && s->obj >= 0 && s->obj < NOBJ_P && (OVARY[s->obj] & 4)) return 1;      // OVARY & 4: lustre
+    if (OVARY && s->obj >= 0 && s->obj < NOBJ_P && (OVARY[s->obj] & OV_LUSTRE)) return 1;
     if (MDRIFT && (s->kind == SK_SURF || s->kind == SK_MIRROR)) {
         int di = mat_drift(prim_mat(samp_seen(s)->prim));
-        return di >= 0 && DRL[(size_t)di * (DCONST + DNU * DCH) + 7] > 0;               // drift constant 7: lustre
+        return di >= 0 && drift_consts(di)[DK_LUSTRE] > 0;
     }
     return 0;
 }
 // its look differs per copy, so no other copy's light will do
 static inline int samp_varies(const Samp *s) {
-    if (OVARY && s->obj >= 0 && s->obj < NOBJ_P && (OVARY[s->obj] & 2)) return 1;      // OVARY & 2: tinted per copy
+    if (OVARY && s->obj >= 0 && s->obj < NOBJ_P && (OVARY[s->obj] & OV_TINT)) return 1;
     if (NIMP && s->kind == SK_SURF && imp_morphs(imp_of(s->hit.prim))) return 1;      // a morphing implicit
     if (MDRIFT && (s->kind == SK_SURF || s->kind == SK_MIRROR)) return mat_drift(prim_mat(samp_seen(s)->prim)) >= 0;
     return 0;
@@ -494,7 +484,7 @@ typedef struct {
     long nshaded, nlight[3];        // statistics: central samples shaded; sample_light results
 } Row;
 
-enum { LIGHT_LOOKED_UP = 0, LIGHT_KEPT = 1, LIGHT_SHADED = 2 };       // how sample_light found a sample's light
+enum { LIT_LOOKED_UP = 0, LIT_KEPT = 1, LIT_SHADED = 2 };       // how sample_light found a sample's light
 
 static inline Rng samp_rng(const Row *r, const Samp *s) {      // the same random numbers for every twin
     Rng rng = {hash32(r->rowseed ^ (uint32_t)(samp_cell(s, r->OSX) * 2654435761u))};
@@ -546,16 +536,16 @@ static int central_light(const Row *r, const Samp *L, const Col *LC, int j, floa
 static int sample_light(Row *r, const Samp *s, Col *out) {
     if (samp_optic(s) || PERCOPY || samp_varies(s)) {     // its look differs per eye or per copy: shade it here
         shade_own(r, s, out);
-        return LIGHT_SHADED;
+        return LIT_SHADED;
     }
     int j;
     float f = lattice_at(r, s->x0, &j);
-    if (central_light(r, r->S, r->C, j, f, s, out)) return LIGHT_LOOKED_UP;
-    if (r->nsheer && central_light(r, r->B, r->CB, j, f, s, out)) return LIGHT_LOOKED_UP;
-    if (mc_find(r->MC, r->MN, r->N, r->OSX, s, out)) return LIGHT_KEPT;
+    if (central_light(r, r->S, r->C, j, f, s, out)) return LIT_LOOKED_UP;
+    if (r->nsheer && central_light(r, r->B, r->CB, j, f, s, out)) return LIT_LOOKED_UP;
+    if (mc_find(r->MC, r->MN, r->N, r->OSX, s, out)) return LIT_KEPT;
     shade_own(r, s, out);
     mc_put(r->MC, r->MN, r->N, r->OSX, s, *out);
-    return LIGHT_SHADED;
+    return LIT_SHADED;
 }
 // An edge anti-aliasing sample at picture x borrows its light from the regular samples beside it in the same row, when
 // they see the same surface in the same repeat (same thing, depth, facing): the light changes little over a fraction
@@ -678,7 +668,7 @@ static Col edge_light(Row *r, const Samp *s, float x) {
         c = sky_col(s, r->y);
     } else {
         int borrowed = AA_BORROW && borrow_light(r, s, x, &c);
-        if (!borrowed && sample_light(r, s, &c) == LIGHT_SHADED) r->nlight[LIGHT_SHADED]++;
+        if (!borrowed && sample_light(r, s, &c) == LIT_SHADED) r->nlight[LIT_SHADED]++;
         if (r->K) c.c = add(c.c, spec_fix(s, &c));
     }
     if (r->FT) fog_col(r->FT, s, x, &c);
@@ -731,11 +721,11 @@ static void row_count(const Row *r) {
     #pragma omp atomic
     ST_SHADED += r->nshaded;
     #pragma omp atomic
-    ST_REUSED += r->nlight[LIGHT_LOOKED_UP];
+    ST_REUSED += r->nlight[LIT_LOOKED_UP];
     #pragma omp atomic
-    ST_MISS += r->nlight[LIGHT_SHADED];
+    ST_MISS += r->nlight[LIT_SHADED];
     #pragma omp atomic
-    ST_CACHED += r->nlight[LIGHT_KEPT];
+    ST_CACHED += r->nlight[LIT_KEPT];
 }
 // one row of samples (the buffers are the calling thread's scratch, each W * OSX long; edge, ec, es W long)
 static void do_row(float y, int OSX, Samp *S, Col *C, float *SEP, uint32_t rowseed, const float *FT, MEnt *MC,
@@ -743,7 +733,7 @@ static void do_row(float y, int OSX, Samp *S, Col *C, float *SEP, uint32_t rowse
     Row r = {.y = y, .OSX = OSX, .N = W * OSX, .aa = aa, .rowseed = rowseed, .FT = FT, .S = S, .C = C, .SEP = SEP,
              .B = B, .CB = CB, .MC = MC, .MN = MN, .edge = edge, .ec = ec, .es = es};
     row_trace(&r);
-    if (r.N > 0) memset(MN, 0, (size_t)r.N);          // nothing kept yet
+    if (r.N > 0) memset(MN, 0, (size_t)r.N);
     row_shade_central(&r);
     light_repeats(&r, r.S, r.C);
     if (r.nsheer) light_repeats(&r, r.B, r.CB);

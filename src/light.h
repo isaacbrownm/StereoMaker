@@ -1,4 +1,4 @@
-// light.h - sphere lights and direct light.  Part of stracer.c (a unity build): included in order, never on its own.
+// light.h - sphere lights and direct light.
 // Every copy of every sphere light that reaches a point is a candidate for its light.  With a budget and more
 // candidates than that, the strongest are sampled for sure and the rest by importance (each picked with a probability
 // in proportion to the light it could bring, and weighted by 1 / that probability, so the mean is exact).
@@ -16,15 +16,12 @@ static int LG_NY, LG_NZ;            // cells in height and depth
 static float LG_Y0, LG_Z0, LG_CS;   // the grid's corner and cell size
 static int *LG_START, *LG_IDX;      // cell c holds the lights LG_IDX[LG_START[c] .. LG_START[c + 1] - 1]
 
-// the slots of a light in LT (scene.h)
-enum { LIGHT_POS = 0, LIGHT_RADIUS = 3, LIGHT_COL = 4, LIGHT_RANGE = 7, LIGHT_FLOATS = 8 };
 enum { MAXCAND = 256 };             // the most light copies one point samples
 
 static inline const float *light_at(int li) { return LT + li * LIGHT_FLOATS; }
+static inline V3 light_pos(const float *L) { return slot3(L, LIGHT_POS); }
 static inline V3 light_col(const float *L) { return slot3(L, LIGHT_COL); }
-
-// copy k of a light: the shear moves it sideways by k repeats at its own depth
-static inline V3 light_copy(const float *L, float k) { return V(L[0] + k * A * L[2], L[1], L[2]); }
+static inline V3 light_copy(const float *L, float k) { return shear(light_pos(L), k); }
 
 // a light's window: full strength out to 0.6 of its range, fading to nothing at the range
 static inline float light_win(const float *L, float dist) {
@@ -41,7 +38,7 @@ static inline float light_atten(const float *L, float dist) { return light_win(L
 static float light_reach_w(const float *L) {
     float r = maxf(L[LIGHT_RANGE], 8 * L[LIGHT_RADIUS]);
     if (!WARP) return r;
-    float dL = L[2] - EYEP.z;
+    float dL = light_pos(L).z - EYEP.z;
     float fa = wfac(V(0, 0, maxf(dL - r, 1.0f) + EYEP.z));
     float fb = wfac(V(0, 0, dL + r + EYEP.z));
     return r * 1.5f * maxf(fa, fb);
@@ -55,11 +52,12 @@ static inline int lgrid_cell(float v, float v0, int n) { return clampi((int)((v 
 static void lgrid_pass(int *fill) {
     for (int i = 0; i < NL; i++) {
         const float *L = light_at(i);
+        V3 p = light_pos(L);
         float r = light_reach_w(L);
-        int a0 = lgrid_cell(L[1] - r, LG_Y0, LG_NY);
-        int a1 = lgrid_cell(L[1] + r, LG_Y0, LG_NY);
-        int b0 = lgrid_cell(L[2] - r, LG_Z0, LG_NZ);
-        int b1 = lgrid_cell(L[2] + r, LG_Z0, LG_NZ);
+        int a0 = lgrid_cell(p.y - r, LG_Y0, LG_NY);
+        int a1 = lgrid_cell(p.y + r, LG_Y0, LG_NY);
+        int b0 = lgrid_cell(p.z - r, LG_Z0, LG_NZ);
+        int b1 = lgrid_cell(p.z + r, LG_Z0, LG_NZ);
         for (int a = a0; a <= a1; a++) {
             for (int b = b0; b <= b1; b++) {
                 size_t c = (size_t)a * LG_NZ + b;
@@ -82,11 +80,12 @@ static void lgrid_build(void) {
     double rs = 0;
     for (int i = 0; i < NL; i++) {
         const float *L = light_at(i);
+        V3 p = light_pos(L);
         float r = light_reach_w(L);
-        y0 = minf(y0, L[1] - r);
-        y1 = maxf(y1, L[1] + r);
-        z0 = minf(z0, L[2] - r);
-        z1 = maxf(z1, L[2] + r);
+        y0 = minf(y0, p.y - r);
+        y1 = maxf(y1, p.y + r);
+        z0 = minf(z0, p.z - r);
+        z1 = maxf(z1, p.z + r);
         rs += r;
     }
     LG_CS = maxf((float)(rs / NL), maxf(y1 - y0, z1 - z0) / 256.0f);
@@ -135,14 +134,15 @@ typedef struct { int li; V3 Lc; float dist, distw, est; V3 dn; } LCand;
 // and never less than the grid assumed
 static inline float light_reach_at(const float *L, float fP) {
     if (!WARP) return L[LIGHT_RANGE];
-    return maxf(L[LIGHT_RANGE] * 1.5f * maxf(fP, wfac(slot3(L, LIGHT_POS))), light_reach_w(L));
+    return maxf(L[LIGHT_RANGE] * 1.5f * maxf(fP, wfac(light_pos(L))), light_reach_w(L));
 }
 
 // the copies k0..k1 of light L that may reach P (at most 13, around the middle)
 static void light_copies(const float *L, V3 P, float fP, int *k0, int *k1) {
     float rw = light_reach_at(L, fP);
-    *k0 = (int)floorf((P.x - L[0] - rw) / (A * L[2]));
-    *k1 = (int)ceilf((P.x - L[0] + rw) / (A * L[2]));
+    V3 p = light_pos(L);
+    *k0 = (int)floorf((P.x - p.x - rw) / (A * p.z));
+    *k1 = (int)ceilf((P.x - p.x + rw) / (A * p.z));
     if (*k1 - *k0 > 12) {
         int mid = (*k0 + *k1) / 2;
         *k0 = mid - 6;

@@ -1,5 +1,4 @@
-// caustics.h - caustics: a photon map of the sun light after glass and mirrors.
-// Part of stracer.c (a unity build): included in order, never on its own.
+// caustics.h - caustics: a photon map of the sunlight after glass and mirrors.
 //
 // A caustic-only photon map (Jensen 1996), built for stills: no roulette anywhere, so the only noise is the emission
 // pattern, and that is stratified.
@@ -33,9 +32,7 @@ static inline void ph_cell(const float *p, int *c) {
     c[2] = (int)floorf(p[2] * k);
 }
 
-static inline unsigned ph_hash(int x, int y, int z) {
-    return ((unsigned)x * 73856093u ^ (unsigned)y * 19349663u ^ (unsigned)z * 83492791u) & (PHN - 1);
-}
+static inline unsigned ph_hash(int x, int y, int z) { return cell_key(x, y, z) & (PHN - 1); }
 
 // BUG(next step): photons are appended in thread order, so the photon order (and the sums read from it) depends on
 // thread scheduling
@@ -91,10 +88,10 @@ static void ph_interact(const Geo *g, V3 d, V3 phi, float cut, float td, int dsp
 static void ph_fly(V3 o, V3 d, V3 phi, float cut, float td, int dsp, int depth, const float *absorb) {
     if (depth > 12 || lum(phi) < cut) return;
     Hit h;
-    if (!world_trace(o, d, 0, 1e9f, ST_CLOSEST, &h)) return;
+    if (!trace(SCN, o, d, 0, 1e9f, ST_CLOSEST, &h)) return;
     V3 P = add(o, mul(d, h.t));
     if (WATER && P.y > WY) return;
-    if (absorb) phi = vm(phi, V(expf(-absorb[0] * h.t), expf(-absorb[1] * h.t), expf(-absorb[2] * h.t)));
+    if (absorb) phi = vm(phi, beer(slot3(absorb, 0), h.t));
     Geo g;
     hit_geo(h.prim, h.u, h.v, h.copy, P, &g);
     ph_interact(&g, d, phi, cut, td, dsp, depth);
@@ -111,13 +108,12 @@ static void ph_glass(const Geo *g, const float *M, V3 d, V3 phi, float cut, floa
     float ci = -dot(d, n), k = 1 - eta * eta * (1 - ci * ci);
     float f0 = (1 - ior) / (1 + ior);
     f0 *= f0;
-    float F = k < 0 ? 1.0f : f0 + (1 - f0) * powf(1 - ci, 5);
+    float F = k < 0 ? 1.0f : schlick(f0, ci);
     if (M[MAT_DISP] > 0) dsp = 1;
     const float *absorb_out = entering ? 0 : M + MAT_ABSORB, *absorb_in = entering ? M + MAT_ABSORB : 0;
     ph_fly(add(P, mul(n, e)), refl(d, n), mul(phi, F), cut, td, dsp, depth + 1, absorb_out);
     if (k < 0) return;
-    V3 dt = nrm(add(mul(d, eta), mul(n, eta * ci - sqrtf(k))));
-    ph_fly(add(P, mul(n, -e)), dt, mul(phi, 1 - F), cut, td, dsp, depth + 1, absorb_in);
+    ph_fly(add(P, mul(n, -e)), refract_dir(d, n, eta, ci, k), mul(phi, 1 - F), cut, td, dsp, depth + 1, absorb_in);
 }
 
 // polished metal: a mirror tinted by its albedo
@@ -179,7 +175,7 @@ static void ph_emit(int prim, int k, V3 a, V3 e1, V3 e2, float hk, V3 st, V3 sb)
         V3 L = nrm(add(SUN_D, add(mul(st, q * cosf(ph)), mul(sb, q * sinf(ph)))));
         float e = eps_at(P), sg = dot(ng, L) > 0 ? 1.0f : -1.0f;
         Hit hh;
-        if (world_trace(add(P, mul(ng, e * sg)), L, 0, 1e9f, ST_CLOSEST, &hh)) continue;   // not the first thing met
+        if (trace(SCN, add(P, mul(ng, e * sg)), L, 0, 1e9f, ST_CLOSEST, &hh)) continue;     // not the first thing met
         float td = 2 * (i * 0.7548777f + o3 - floorf(i * 0.7548777f + o3)) - 1;
         Geo g;
         hit_geo(prim, u, v, k, P, &g);

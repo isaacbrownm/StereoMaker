@@ -1,5 +1,5 @@
-// bounce.h - rays that bounce: reflections, refraction, bounce light (the path tracer) and shade().  Part of stracer.c
-// (a unity build): included in order, never on its own.
+// bounce.h - rays that bounce: reflections, refraction, bounce light (the path tracer) and shade().
+//
 // BOUNCE LIGHT: a path tracer.  From a shaded point, rays bounce through the scene (diffuse and glossy, through glass,
 // off the water); at every vertex the sun and every sphere light (with their copies) are sampled with shadow rays, and
 // a ray that escapes picks up the sky.  Glowing surfaces that are only the shell of a sphere light (lantern glass, a
@@ -10,17 +10,14 @@
 // HIGHLIGHT RECORD: what the depth-0 shade() of a surface knew about its highlights (its material and Highlight), so
 // that every sample can re-aim them at its own eye (spec_fix, render.h; water.h keeps it across the water's samples).
 // REC_RO < 0: nothing recorded (glass, mirrors and emitters).
-static float REC_RO, REC_F0, REC_ME;            // roughness, specular F0, metalness
-static V3 REC_AL, REC_SV, REC_LP, REC_LI;        // albedo; Highlight: sun visibility, lamp position, lamp light
-#pragma omp threadprivate(REC_RO, REC_F0, REC_ME, REC_AL, REC_SV, REC_LP, REC_LI)
+static __thread float REC_RO, REC_F0, REC_ME;   // roughness, specular F0, metalness
+static __thread V3 REC_AL, REC_SV, REC_LP, REC_LI;   // albedo; Highlight: sun visibility, lamp position, lamp light
 
 // DENOISER AUX: what the last depth-0 shade() saw: the bounce light it added, the reflectance that light was divided
 // by, and the normal
-static V3 AUX_IND, AUX_ALB, AUX_N;
-#pragma omp threadprivate(AUX_IND, AUX_ALB, AUX_N)
+static __thread V3 AUX_IND, AUX_ALB, AUX_N;
 
-static int SKIP_EMIT_T;                          // the next traced ray ignores emitters (set by rough glossy rays)
-#pragma omp threadprivate(SKIP_EMIT_T)
+static __thread int SKIP_EMIT_T;                 // the next traced ray ignores emitters (set by rough glossy rays)
 
 // ------------------------------------------------------------------------------------------------------------------
 // small helpers
@@ -47,11 +44,6 @@ static inline V3 ggx_half(V3 N, V3 t, V3 b, float a, float u, float v) {
     return add(circle_pt(t, b, st, ph), mul(N, ct));
 }
 
-// a hash key for the grid cell (x, y, z)
-static inline uint32_t cell_key(int x, int y, int z) {
-    return (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u;
-}
-
 // WORLD-LOCKED CELLS: the key of the cell of the canonical world that holds Pc (P: where it is shaded), k ray
 // footprints wide, rounded up to a power of two so that neighbouring rays agree.  Dice keyed to it are the same in
 // every copy and for both eyes, fixed to the thing like a texture.
@@ -59,9 +51,6 @@ static inline uint32_t world_cell(V3 Pc, V3 P, float k) {
     float cs = exp2f(ceilf(log2f(maxf(k * foot_px(P), 1e-3f))));
     return cell_key((int)floorf(Pc.x / cs), (int)floorf(Pc.y / cs), (int)floorf(Pc.z / cs));
 }
-
-// what shows through a mirror where it does not reflect: its body, lit by the sky
-static inline V3 mirror_under(const Mir *mr) { return vm(mr->body, sky_irr(V(0, -1, 0))); }
 
 // turn the normals toward the viewer (a surface seen from behind), and keep N off grazing angles
 static void face_viewer(V3 *N, V3 *Ng, V3 *Ngw, V3 Vv, V3 Vw) {
@@ -93,7 +82,7 @@ static GlassHit glass_meet(V3 I, V3 N, V3 Ng, float ior) {
     s.k = 1 - s.eta * s.eta * (1 - s.ci * s.ci);
     float f0 = (1 - ior) / (1 + ior);
     f0 *= f0;
-    s.F = s.k < 0 ? 1 : f0 + (1 - f0) * powf(1 - s.ci, 5);
+    s.F = s.k < 0 ? 1 : schlick(f0, s.ci);
     return s;
 }
 
@@ -182,7 +171,7 @@ static V3 trace_rad(V3 o, V3 d, int depth, Rng *rng, float *tout) {
     if (under_water(o)) return mul(slot3(WP, WAT_BODY), lum(sky_irr(V(0, -1, 0))) * 0.5f);
     float tmax = minf(1e9f, water_t(o, d));
     Hit h;
-    if (vf ? eye_trace(o, d, 0, tmax, ST_CLOSEST, &h) : world_trace(o, d, 0, tmax, ST_CLOSEST, &h)) {
+    if (trace(vf ? eye_scene() : SCN, o, d, 0, tmax, ST_CLOSEST, &h)) {
         if (tout) *tout = h.t;
         return shade_hit(o, d, h, vf, fon, f0, sp, depth, rng);
     }
@@ -200,7 +189,8 @@ static int emitter_backed(V3 P) {
     const int *ids = lights_near(P, &nl, &all);
     for (int q = 0; q < nl; q++) {
         const float *L = light_at(all ? q : ids[q]);
-        V3 Lc = light_copy(L, roundf((P.x - L[0]) / (A * L[2])));
+        V3 Lp = light_pos(L);
+        V3 Lc = light_copy(L, roundf((P.x - Lp.x) / (A * Lp.z)));
         if (real_len(P, Lc) < 8 * L[LIGHT_RADIUS]) return 1;
     }
     return 0;
@@ -241,7 +231,7 @@ typedef struct { V3 o, d, Ls, thr, absorb; int inside; } Path;
 // the path meets the water at distance tw: a mirror, with light from below
 static void path_water(Path *p, float tw) {
     V3 Pw = add(p->o, mul(p->d, tw));
-    float F = clampf((WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - p->d.y, 5)) * WP[WAT_REFL], 0, 1);
+    float F = water_fresnel(p->d.y);
     p->Ls = add(p->Ls, vm(p->thr, mul(slot3(WP, WAT_BODY), (1 - F) * 0.6f)));
     p->thr = vm(p->thr, mul(slot3(WP, WAT_TINT), F));
     p->o = add(Pw, V(0, -eps_at(Pw), 0));
@@ -290,7 +280,7 @@ static V3 gi_path(V3 o, V3 d, int maxb, Rng *rng) {
         if (under_water(p.o)) break;                                    // nothing comes back from under the water
         float tw = water_t(p.o, p.d);
         Hit h;
-        if (!world_trace(p.o, p.d, 0, minf(AO_RANGE, minf(1e9f, tw)), ST_CLOSEST, &h)) {
+        if (!trace(SCN, p.o, p.d, 0, minf(AO_RANGE, minf(1e9f, tw)), ST_CLOSEST, &h)) {
             if (tw < 1e29f && tw <= AO_RANGE) {
                 path_water(&p, tw);
                 maxb += (b < 8);
@@ -591,7 +581,7 @@ static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng) {
 
     // the glossy reflection of the surroundings: traced through the GGX lobe or, deep in a chain of reflections, the
     // sky alone in the mirror direction
-    float fspec = m.f0 + (1 - m.f0) * powf(1 - maxf(dot(N, Vv), 0), 5);
+    float fspec = schlick(m.f0, maxf(dot(N, Vv), 0));
     V3 F0 = mat_F0(&m);
     if (gloss_traced) {
         // A mirror each eye looks into for itself (eyed).  Polished (rough <= 0.05): a true mirror, one ray.  Rougher:

@@ -1,13 +1,10 @@
-// api.h - the exported API (called from Python through ctypes).  Part of stracer.c (a unity build): included in order,
-// never on its own.
-//
-// Sections: camera and scene; materials and textures; sky and lights; quality; depth compression; per-copy objects;
-// media; rendering; tools.  (st_volumes, st_fog_grid and st_fog_off are in media.h, st_caustics in caustics.h,
-// st_implicits in implicit.h, st_denoise in denoise.h.)
+// api.h - the exported API (called from Python through ctypes).  Entry points that belong to one part live there:
+// st_implicits* (implicit.h), st_dapple (world.h), st_cloud_aspect (sky.h), st_volumes, st_fog_* (media.h),
+// st_highlights, st_aa_borrow (render.h), st_caustic* (caustics.h), st_denoise* (denoise.h), st_perlin* (noise.h).
 
-// Buffers the caller owns, written by st_render_aux next to rgb and sep (0: not wanted).
-static float *VARBUF;      // per pixel: the share of its samples that see a varying object (see samp_var_weight)
-static float *SEP2BUF;     // per pixel: the separation of its other layer, where a sheer shows two (else its own)
+// per-pixel buffers the caller owns, written by st_render_aux next to rgb and sep (0: not wanted)
+static float *VARBUF;      // how much its samples see what differs per copy (samp_var_weight)
+static float *SEP2BUF;     // the separation of its other layer, where a sheer shows two (else its own)
 
 // ------------------------------------------------------------------------------------------------------------------
 // CAMERA AND SCENE
@@ -80,6 +77,26 @@ static void geometry_free(void) {
     SCN = 0;
     visible_free();
     tangents_free();
+}
+
+// a primitive's bounds (for the BVH build and the world slab)
+static void prim_bounds(int p, float *mn, float *mx) {
+    if (p < NTRI) {
+        const float *t = TV + p * 9;
+        float v[3][3] = {{t[0], t[1], t[2]},
+                         {t[0] + t[3], t[1] + t[4], t[2] + t[5]},
+                         {t[0] + t[6], t[1] + t[7], t[2] + t[8]}};
+        for (int a = 0; a < 3; a++) {
+            mn[a] = fminf(v[0][a], fminf(v[1][a], v[2][a]));
+            mx[a] = fmaxf(v[0][a], fmaxf(v[1][a], v[2][a]));
+        }
+        return;
+    }
+    const float *s = SPH + (p - NTRI) * 4;
+    for (int a = 0; a < 3; a++) {
+        mn[a] = s[a] - s[3];
+        mx[a] = s[a] + s[3];
+    }
 }
 
 // The largest stretch of a triangle's texture mapping (texture units per world unit), so mip levels never alias.
@@ -172,13 +189,11 @@ int st_geometry(int ntri, const float *tri, const float *tnrm, const int *tmat, 
     for (int p = 0; p < NPRIM; p++) if (PF[p] & ST_F_GLASS) HAS_GLASS = 1;
 
     float *pmn = malloc(sizeof(float) * 3 * NPRIM), *pmx = malloc(sizeof(float) * 3 * NPRIM);
-    float *pc = malloc(sizeof(float) * 3 * NPRIM);
-    for (int p = 0; p < NPRIM; p++) prim_bounds(p, pmn + p * 3, pmx + p * 3, pc + p * 3);
+    for (int p = 0; p < NPRIM; p++) prim_bounds(p, pmn + p * 3, pmx + p * 3);
     world_slab(pmn, pmx);
     CEXT = copy_extent(tri, pmn, pmx);
     free(pmn);
     free(pmx);
-    free(pc);
 
     SCN = st_build(NTRI, TV, NSPH, SPH, PF);
     world_setup(SCN, BMIN, BMAX, CEXT);
@@ -340,7 +355,7 @@ void st_set_footprints(int on) {
     ANISO = !(on & 4);
 }
 
-// drift fields: per material (nmat) its drift (-1: none); ndrift drifts of DCONST + DNU * DCH floats each (world.h)
+// drift fields: per material (nmat) its drift (-1: none); ndrift drifts of DCONST + DNU * DCH floats each (scene.h)
 void st_set_drift(int nmat, const int *mdrift, int ndrift, const float *lut) {
     free(MDRIFT);
     free(DRL);
@@ -416,12 +431,12 @@ void st_env(int w, int h, const unsigned char *rgbe, float rot, float strength, 
     env_low_res(w, h);
 }
 
-// n sphere lights of 8 floats: x, y, z, radius, r, g, b, range
+// n sphere lights of LIGHT_FLOATS: x, y, z, radius, r, g, b, range
 void st_lights(int n, const float *l) {
     free(LT);
     NL = n;
-    LT = malloc(sizeof(float) * 8 * (n + 1));
-    memcpy(LT, l, sizeof(float) * 8 * n);
+    LT = malloc(sizeof(float) * LIGHT_FLOATS * (n + 1));
+    memcpy(LT, l, sizeof(float) * LIGHT_FLOATS * n);
     LG_DIRTY = 1;
 }
 
@@ -490,7 +505,7 @@ void st_cw_shapes(int n, const float *kh) {
 void st_optics_warp(int on) { OPT_WARP = on; }
 
 // ------------------------------------------------------------------------------------------------------------------
-// PER-COPY OBJECTS (see PER-COPY WORLDS in world.h)
+// PER-COPY OBJECTS (see PER-COPY WORLDS in scene.h)
 
 // per object: its presence mask over the copies, and whether it varies per copy
 void st_set_presence(int nobj, const uint64_t *masks, const unsigned char *vary) {
@@ -536,15 +551,6 @@ void st_set_percopy(int on) { PERCOPY = on; }
 void st_set_optics(int on, float gain) { OPTICS = on; OPT_GAIN = gain; }
 
 // ------------------------------------------------------------------------------------------------------------------
-// MEDIA (the volumes and the fog grid: media.h)
-
-// the height fog and the medium's light: 32 floats (the FOG_ slots in scene.h)
-void st_fog_params(const float *p) {
-    memcpy(FOGP, p, sizeof(float) * 32);
-    HFOG_ON = 1;
-}
-
-// ------------------------------------------------------------------------------------------------------------------
 // RENDERING
 
 void st_set_varbuf(float *buf) { VARBUF = buf; }
@@ -561,24 +567,24 @@ static float samp_var_weight(const Samp *s, const Samp *sb) {
 }
 
 // A sample's SEP2BUF separation: where a sheer sample also sees what lies behind it (sb), the separation of the layer
-// it shows less of; else its own.
+// it shows less of (the one samp_sep does not pick); else its own.
 static inline float samp_sep2(const Samp *s, const Samp *sb) {
     return sb->kind != SK_NONE ? (s->al > 0.5f ? s->sep : sb->sep) : s->sep;
 }
 
-// One thread's buffers: a sample row for do_row (W * OSX samples), the fog of a picture row, and per-pixel sums.
+// One thread's buffers: a sample row for do_row (W * OSX samples: see Row), the fog of a picture row (0: no fog; see
+// fog_table), and per-pixel sums of colour, of the aux channels (3 per pixel), separation, VARBUF and SEP2BUF.
 typedef struct {
-    Samp *S, *SB;                  // the samples (SB: behind a sheer sample)
-    Col *C, *CB;                   // their colours
-    float *SEP;                    // their separations
-    MEnt *MC;                      // light kept for half-occluded points: MC_K per sample
-    unsigned char *MN;             // how many are kept
-    unsigned char *edge;           // per pixel: an edge pixel (AA_EDGE), with the colour and separation of its finer
-    Col *ec;                       // samples
+    Samp *S, *SB;
+    Col *C, *CB;
+    float *SEP;
+    MEnt *MC;
+    unsigned char *MN, *edge;
+    Col *ec;
     float *es;
-    float *SL, *FT;                // fog (0: none): the grid cut at the row, and every column's march (fog_table)
-    V3 *acc, *xacc;                // per pixel sums: colour; bounce light, its reflectance and normal (3 per pixel)
-    float *sacc, *vacc, *s2acc;    // separation; VARBUF weight; SEP2BUF separation
+    float *SL, *FT;
+    V3 *acc, *xacc;
+    float *sacc, *vacc, *s2acc;
 } RenderBufs;
 
 static void render_bufs_alloc(RenderBufs *b, int OSX) {

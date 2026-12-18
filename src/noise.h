@@ -1,5 +1,4 @@
 // noise.h - gradient noise, fbm, and the Perlin noise exported for the Python side.
-// Part of stracer.c (a unity build): included in order, never on its own.
 
 // ------------------------------------------------------------------------------------------------------------------
 // gradient noise (Perlin), optionally periodic in x so a pattern can join its own copies across a repeat
@@ -37,7 +36,7 @@ static float noise3p(float x, float y, float z, int px) {
     z -= fz;
     int X0, X1;
     if (px > 0) {
-        X0 = ((X % px) + px) % px;
+        X0 = wrapi(X, px);
         X1 = (X0 + 1) % px;
     } else {
         X0 = X & 255;
@@ -75,7 +74,7 @@ static float noise3q(float x, float y, float z, int px) {
     x -= fx;
     y -= fy;
     z -= fz;
-    int X0 = ((X % px) + px) % px, X1 = (X0 + 1) % px;
+    int X0 = wrapi(X, px), X1 = (X0 + 1) % px;
     float u = fade(x), v = fade(y), w = fade(z);
     float n000 = gradh(lattice_hash(X0, Y, Z), x, y, z);
     float n100 = gradh(lattice_hash(X1, Y, Z), x - 1, y, z);
@@ -127,8 +126,7 @@ static float fbmp(float x, float y, float z, int px, int oct) { return fbmp_bl(x
 // ------------------------------------------------------------------------------------------------------------------
 // texture noise: periodic in x when TX_PER_T > 0 (x is then the copy coordinate times the cell count), filtered by
 // the footprint fw (the first octave's frequency times the pixel's size in texture units)
-static int TX_PER_T;           // per thread: the texture's cells per repeat (0: not periodic)
-#pragma omp threadprivate(TX_PER_T)
+static __thread int TX_PER_T;  // the texture's cells per repeat (0: not periodic)
 
 static inline float tnoise(V3 p, int per) { return per > 0 ? noise3q(p.x, p.y, p.z, per) : noise3(p); }
 

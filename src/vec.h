@@ -1,5 +1,4 @@
-// vec.h - vectors, small maths, deterministic random numbers.
-// Part of stracer.c (a unity build): included in order, never on its own.
+// vec.h - vectors, small maths, hashes and deterministic random numbers.
 
 #define PI 3.14159265358979f
 
@@ -39,6 +38,8 @@ static inline void basis(V3 n, V3 *t, V3 *b) {
 static inline float maxf(float a, float b) { return a > b ? a : b; }
 static inline float minf(float a, float b) { return a < b ? a : b; }
 static inline float clampf(float x, float a, float b) { return x < a ? a : (x > b ? b : x); }
+static inline int clampi(int x, int lo, int hi) { return x < lo ? lo : (x > hi ? hi : x); }
+static inline int wrapi(int x, int n) { return ((x % n) + n) % n; }         // x mod n, never negative
 
 static inline float smooth01(float t) {     // smoothstep on [0, 1]
     t = clampf(t, 0, 1);
@@ -47,10 +48,11 @@ static inline float smooth01(float t) {     // smoothstep on [0, 1]
 
 static inline float sstep(float a, float b, float x) { return smooth01((x - a) / (b - a)); }   // smoothstep from a to b
 
-// ------------------------------------------------------------------------------------------------------------------
-// random numbers: deterministic per sample (a sample and its copies must get identical light)
-typedef struct { uint32_t s; } Rng;
+// Schlick's Fresnel reflectance at cos(incidence) c
+static inline float schlick(float f0, float c) { return f0 + (1 - f0) * powf(1 - c, 5); }
 
+// ------------------------------------------------------------------------------------------------------------------
+// hashes and random numbers: deterministic per sample (a sample and its copies must get identical light)
 static inline uint32_t hash32(uint32_t x) {      // a 32-bit integer mixer (two multiply-xorshift rounds)
     x ^= x >> 16;
     x *= 0x7feb352dU;
@@ -60,9 +62,18 @@ static inline uint32_t hash32(uint32_t x) {      // a 32-bit integer mixer (two 
     return x;
 }
 
-static inline float rnd(Rng *r) {                // uniform in [0, 1), 24 bits
+static inline float hash_unit(uint32_t h) { return (h >> 8) * (1.0f / 16777216.0f); }     // [0, 1), 24 bits
+
+// the key of lattice cell (x, y, z) for a spatial hash (Teschner et al. 2003)
+static inline uint32_t cell_key(int x, int y, int z) {
+    return (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u;
+}
+
+typedef struct { uint32_t s; } Rng;
+
+static inline float rnd(Rng *r) {
     r->s = hash32(r->s + 0x9e3779b9U);
-    return (r->s >> 8) * (1.0f / 16777216.0f);
+    return hash_unit(r->s);
 }
 
 // R2 low-discrepancy pair (the plastic-number sequence), offset per shading point

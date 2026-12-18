@@ -1,39 +1,22 @@
 // world.h - dapple, depth compression, textures, the hit filter, tracing, hit geometry.
-// Part of stracer.c (a unity build): included in order, never on its own.
-
-// ------------------------------------------------------------------------------------------------------------------
-// GLOBAL STATE (the long explanations are with the code that uses it, below)
 
 static V3 EYEP;                     // the cyclopean eye (0, 0, -D), set by st_camera
 
-// depth compression (see DEPTH COMPRESSION)
+// depth compression (see DEPTH COMPRESSION, COMPRESSION IN TWO WORLDS)
 static int WARP;                    // the traced world is warped along the eye rays
 static float WG = 1.0f;             // the warp's gamma
 static float WDN = 1.0f;            // the engine depth that keeps its place (dn = D + Z_near)
 static int OPT_WARP;                // per-eye optics under depth compression too (each eye traces the compressed world)
 #define OPTW (!WARP || OPT_WARP)    // per-eye optics are allowed
-static int CW;                      // compression in two worlds (see COMPRESSION IN TWO WORLDS)
-static int VIS_FIRST;               // per thread: the next trace_rad starts in the visible world (CW)
-#pragma omp threadprivate(VIS_FIRST)
+static int CW;                      // compression in two worlds
+static __thread int VIS_FIRST;      // the next trace_rad starts in the visible world (CW)
 static float *KH;                   // per primitive: the scale about the eye of a shape-preserving thing (0: none)
 static int NKH;
-
 
 // sheer and phantom surfaces (see SHEER, PHANTOM)
 static __thread int SHEER_HIT;      // 1 while the eye's own ray is traced: a sheer surface is met as a surface
 static int PHANTOM;                 // some material is a phantom
 static __thread int PH_EYE;         // 1 while the eye's own first ray is traced: a phantom is met as a surface
-
-// PER-COPY WORLDS.  An object flagged ST_F_VARY exists only in the copies its presence mask holds (bit n + 32 for copy
-// n, copies -32..31; copies beyond that take the nearest end).  So no two repeats need be alike: things come and go
-// across the picture, a few between neighbouring repeats (which the eyes compare), many across the whole picture.
-static int NOBJ_P;                  // objects with a presence mask
-static uint64_t *OPRES;             // per object: its presence mask
-static unsigned char *OVARY;        // per object: how it varies per copy (bit 2: tint and glow in OTINT, bit 4: lustre)
-static float *OTINT;                // per object x 64 copies: albedo tint (3) and glow gain (3)
-static int *LOBJ;                   // per light: the object it belongs to (-1: none), so it comes and goes with it
-static int NLOBJ;
-static int PERCOPY;                 // 1: every copy is shaded in its own world (no light borrowed from the twin)
 
 // PER-EYE OPTICS: glass and mirrors traced from each repeat's own eye
 static int OPTICS;                  // 1: glass and polished metal (2: all traced gloss)
@@ -50,58 +33,23 @@ static __thread int IOR_SPLIT;      // dispersion: 1 while the colour bands are 
 static __thread float FOOT_W;       // the footprint's width (signed: a bundle that has crossed its focus is negative)
 static __thread float CUR_SP;       // and its spread
 static __thread int FOOT_SEC;       // 1 while a secondary ray with a footprint is shaded
-static __thread float NEXT_F0;      // the footprint the next traced ray starts with: width,
-static __thread float NEXT_SP;      // spread,
-static __thread int NEXT_ON;        // and whether it is set
-static int FOOT_ON = 1;             // footprints are on
-static int WL_DICE = 1;             // what mirrors and lenses show is lit with dice fixed to the world (light.h)
-
-// DRIFT FIELDS.  A material's look as a smooth function of where the shaded point shows across the picture (u = its
-// picture column / W, from the copy it really is in), so the world can change across the picture - colour, glow, snow
-// or blossom cover, leaves thinning out - while neighbouring repeats (which the eyes compare) stay nearly alike.
-// Per drift: DCONST constants (DK_ below), then DNU samples over u in [-0.5, 1.5] of DCH channels (DR_ below).
-enum { DNU = 160, DCH = 9, DCONST = 8 };
-enum {
-    DR_TINT = 0,                    // 0-2 albedo tint
-    DR_GLOW = 3,                    // glow gain
-    DR_KEEP = 4,                    // share of the faces kept (dissolve)
-    DR_COVER = 5,                   // share covered
-    DR_COVER_COL = 6,               // 6-8 cover colour
-};
-enum {
-    DK_SCALE = 0,                   // cover noise scale (engine units)
-    DK_TOPS = 1,                    // cover on tops only (0..1)
-    DK_ROUGH = 2,                   // cover roughness
-    DK_EDGE = 3,                    // cover edge softness
-    DK_ALT_Y = 4,                   // altitude: the height (engine Y, down) where it adds nothing
-    DK_ALT_RISE = 5,                // and the rise that adds 1
-    DK_RECOLOUR = 6,                // 1: the tint is a colour per unit of the surface's own luminance
-    DK_LUSTRE = 7,                  // brighter by that share in even copies, darker in odd
-};
-static int NMD;                     // materials with a drift entry
-static int *MDRIFT;                 // per material: its drift (-1: none)
-static int NDR;                     // drifts
-static float *DRL;                  // per drift: DCONST + DNU * DCH floats
+static __thread float NEXT_F0, NEXT_SP;     // the footprint the next traced ray starts with, if NEXT_ON
+static __thread int NEXT_ON;
+static int FOOT_ON = 1;
+static int WL_DICE = 1;             // what mirrors and lenses show is lit with dice fixed to the world (bounce.h)
 
 // ------------------------------------------------------------------------------------------------------------------
-// SMALL HELPERS
+// small helpers
 
-static inline int clampi(int x, int lo, int hi) { return x < lo ? lo : (x > hi ? hi : x); }
-static inline int wrapi(int x, int n) { return ((x % n) + n) % n; }         // x mod n, never negative
-// 1: f is infinite or NaN (read from its bits)
-static inline int nonfinite(float f) {
+static inline int nonfinite(float f) {      // 1: infinite or NaN (read from its bits)
     union { float f; uint32_t u; } q = {f};
     return (q.u & 0x7f800000u) == 0x7f800000u;
 }
 static inline float or_default(float x, float d) { return x > 0 ? x : d; }    // a slot's value, or d when not set
-static inline float hash_unit(uint32_t h) { return (h >> 8) * (1.0f / 16777216.0f); }     // a hash as a float in [0, 1)
 
 // a hash of the cell of size cs that holds p: noise and dither fixed to the world
 static inline uint32_t cell_hash(V3 p, float cs, uint32_t salt) {
-    uint32_t x = (uint32_t)(int)floorf(p.x / cs) * 73856093u;
-    uint32_t y = (uint32_t)(int)floorf(p.y / cs) * 19349663u;
-    uint32_t z = (uint32_t)(int)floorf(p.z / cs) * 83492791u;
-    return hash32(x ^ y ^ z ^ salt);
+    return hash32(cell_key((int)floorf(p.x / cs), (int)floorf(p.y / cs), (int)floorf(p.z / cs)) ^ salt);
 }
 
 static inline V3 shearN(V3 n, float k) { return nrm(V(n.x, n.y, n.z - k * A * n.x)); }    // a normal under the shear
@@ -123,7 +71,7 @@ static inline float foot_px(V3 P) {
 // patch of light per repeat gives that reflex something to pull on at every depth (tools/lock_sim.py measures it).
 // The pattern lives in the repeat's own coordinates: u = copy coordinate (period 1), slanted with height along the
 // sun's direction as a cast shadow is, and ln z / A in depth (a cell is as deep as the repeat is wide there, at any
-// distance).  DAPPLE: the DAP_ slots in scene.h.
+// distance).
 void st_dapple(const float *p) { memcpy(DAPPLE, p, sizeof(DAPPLE)); }
 
 static float dapple_at(V3 P) {
@@ -157,34 +105,30 @@ static float dapple_at(V3 P) {
 // only on the eye ray and gamma.  Dot products are kept exactly (n_real . v_real ~ n_warped . v_warped).
 // With gamma = 1 (no compression) every conversion below is the identity and the engine is unchanged.
 
-// the eye ray through P, scaled to z = 1
 static inline V3 wq(V3 P) {
     float dz = maxf(P.z - EYEP.z, 1e-3f);
     return V((P.x - EYEP.x) / dz, (P.y - EYEP.y) / dz, 1.0f);
 }
 
-// a real direction at P -> the warped one
+// directions at P: real -> warped (r2w) and back (w2r); normals: warped -> real (n2r) and back (n2w)
 static inline V3 r2w(V3 P, V3 v) {
     if (!WARP) return v;
     V3 q = wq(P);
     return nrm(add(v, mul(q, (WG - 1) * v.z)));
 }
 
-// a warped direction at P -> the real one
 static inline V3 w2r(V3 P, V3 w) {
     if (!WARP) return w;
     V3 q = wq(P);
     return nrm(sub(w, mul(q, (WG - 1) / WG * w.z)));
 }
 
-// a warped normal at P -> the real one
 static inline V3 n2r(V3 P, V3 n) {
     if (!WARP) return n;
     V3 q = wq(P);
     return nrm(V(n.x, n.y, n.z + (WG - 1) * dot(q, n)));
 }
 
-// a real normal at P -> the warped one
 static inline V3 n2w(V3 P, V3 n) {
     if (!WARP) return n;
     V3 q = wq(P);
@@ -202,7 +146,6 @@ static inline float wfac(V3 P) {
     return dw / real_depth(dw);
 }
 
-// the real point of warped point P
 static inline V3 unwarp(V3 P) {
     if (!WARP) return P;
     return add(EYEP, mul(sub(P, EYEP), 1.0f / wfac(P)));
@@ -265,30 +208,6 @@ static inline V3 cw_dir_vis(V3 Pv, V3 v) {
     V3 q = wq(Pc);
     vc = add(vc, mul(q, (WG - 1) * vc.z));
     return nrm(shear(vc, c));
-}
-
-// ------------------------------------------------------------------------------------------------------------------
-// BVH BUILD: a primitive's bounds and centroid (binned SAH, st_geometry)
-
-static void prim_bounds(int p, float *mn, float *mx, float *c) {
-    if (p < NTRI) {
-        const float *t = TV + p * 9;
-        float v[3][3] = {{t[0], t[1], t[2]},
-                         {t[0] + t[3], t[1] + t[4], t[2] + t[5]},
-                         {t[0] + t[6], t[1] + t[7], t[2] + t[8]}};
-        for (int a = 0; a < 3; a++) {
-            mn[a] = fminf(v[0][a], fminf(v[1][a], v[2][a]));
-            mx[a] = fmaxf(v[0][a], fmaxf(v[1][a], v[2][a]));
-            c[a] = (v[0][a] + v[1][a] + v[2][a]) / 3;
-        }
-        return;
-    }
-    const float *s = SPH + (p - NTRI) * 4;
-    for (int a = 0; a < 3; a++) {
-        mn[a] = s[a] - s[3];
-        mx[a] = s[a] + s[3];
-        c[a] = s[a];
-    }
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -399,7 +318,7 @@ static float tex_cover(int p, float u, float v) {
 static float sheer_open(int p, float u, float v, float cosv) {
     float sh = mat_sheer(p);
     if (sh <= 0) return 0;
-    float open = sh * (1 - tex_cover(p, u, v));         // the open share, less the thread a lace texture draws
+    float open = sh * (1 - tex_cover(p, u, v));
     if (nonfinite(open) || open <= 1e-6f) return 0;     // (fast-math powf(0, y) is not 0)
     float c = fabsf(cosv);
     if (nonfinite(c) || c > 1) c = 1;                   // (a sliver triangle has no normal)
@@ -408,7 +327,7 @@ static float sheer_open(int p, float u, float v, float cosv) {
 }
 
 // ------------------------------------------------------------------------------------------------------------------
-// PRESENCE AND DRIFT (see PER-COPY WORLDS, DRIFT FIELDS)
+// PRESENCE AND DRIFT (see PER-COPY WORLDS, DRIFT FIELDS in scene.h)
 
 static inline int copy_slot(int n) { return clampi(n + 32, 0, 63); }       // copy n's bit in the presence masks
 static inline int present(int obj, int n) {
@@ -438,7 +357,6 @@ static inline V3 ray_point(const float o[3], const float d[3], float t) {
     return V(o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t);
 }
 
-// a hash of a ray's direction
 static inline uint32_t dir_hash(const float d[3]) {
     uint32_t x = (uint32_t)(int)floorf(d[0] * 4096.0f) * 2654435761u;
     uint32_t y = (uint32_t)(int)floorf(d[1] * 4096.0f) * 40503u;
@@ -494,7 +412,7 @@ static int engine_filter(void *user, int p, float t, float u, float v, const flo
 
 // ------------------------------------------------------------------------------------------------------------------
 // TRACING in the sheared world: every copy of the canonical scene the ray crosses (sheartrace.h).  The eyes trace the
-// visible world (SCNV, when there is one); light, shadow and bounce rays trace the modelled world (SCN).
+// visible world (eye_scene()); light, shadow and bounce rays trace the modelled world (SCN).
 
 typedef st_hit Hit;
 
@@ -505,14 +423,6 @@ static inline int trace(const st_scene *s, V3 o, V3 d, float tmin, float tmax, i
 }
 
 static inline const st_scene *eye_scene(void) { return SCNV ? SCNV : SCN; }
-
-static inline int world_trace(V3 o, V3 d, float tmin, float tmax, int mode, Hit *h) {
-    return trace(SCN, o, d, tmin, tmax, mode, h);
-}
-
-static inline int eye_trace(V3 o, V3 d, float tmin, float tmax, int mode, Hit *h) {
-    return trace(eye_scene(), o, d, tmin, tmax, mode, h);
-}
 
 // 1: something opaque in the modelled world blocks the ray before tmax
 static inline int occluded(V3 o, V3 d, float tmax) {
@@ -596,7 +506,7 @@ typedef struct {
     V3 Pc;                          // the canonical primitive's own point: textures live here
     V3 T;                           // tangent along the texture's u, on the hit's copy (0: none)
     int mat, obj, prim, copy;
-    float uv[2];                    // texture coordinates
+    float uv[2];
     float tsgn;                     // +-1: whether the texture's v runs along cross(N, T) or against it
     float curv;                     // signed curvature: positive where the normals fan out (convex)
     float trap;                     // an implicit surface's colour coordinate (0..1)

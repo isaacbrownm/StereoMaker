@@ -1,13 +1,13 @@
-// scene.h - the scene: every array and setting the renderer reads (one scene per process).  Part of stracer.c (a unity build): included in order, never on its own.
+// scene.h - the scene: every array and setting the renderer reads (one scene per process), and the named slots of
+// the parameter arrays the Python side sends.
 
-// ------------------------------------------------------------------------------------------------------------------
-// the scene (one per process)
+// the picture's size, the eye separation and viewing distance (picture pixels), A = E / D, centre column, horizon row
 static int W, H; static float E, D, A, XC, YH;
 static int NTRI, NSPH, NPRIM;
 static float *TV;            // NTRI*9: v0, e1, e2
 static float *TN;            // NTRI*9: vertex normals n0, n1, n2
 static int *TM, *TO;         // material, object id
-static float *SPH;           // NSPH*4
+static float *SPH;           // NSPH*4: centre, radius
 static int *SM, *SO;
 static unsigned char *PF;    // per primitive: ST_F_ flags (sheartrace.h)
 static float *TUV;           // NTRI*6: texture coordinates of the three corners
@@ -15,56 +15,61 @@ static float *TUVS;          // NTRI: texture units per world unit (for picking 
 static float *TTAN;          // NTRI*9: tangents (along texture u) of the three corners, for normal maps (0: none)
 static float *TTSG;          // NTRI: +-1, whether the texture's v runs along cross(normal, tangent) or against it
 typedef struct { int w, h; unsigned char *px; } TexLev;           // RGBA8, sRGB colour (or linear data: normal maps)
-typedef struct { int nlev, lin, aw, ah, aopaque; TexLev lev[16]; unsigned char *alpha; } Tex;   // alpha: level 1's alpha alone (cut-out tests)
+typedef struct {
+    int nlev, lin, aw, ah, aopaque;
+    TexLev lev[16];
+    unsigned char *alpha;    // level 1's alpha alone (aw x ah), for cut-out tests
+} Tex;
 static int NTEX; static Tex *TEXS;
 static float SRGB2LIN[256];
-static float BMIN[3], BMAX[3], CEXT;
+static float BMIN[3], BMAX[3], CEXT;     // the world slab and how far the scene reaches in copies
 
 // MAT: MS floats per material (Python sends all 52; 49-51 spare)
 #define MS 52
 static int NMAT; static float *MAT;
 enum {
     MAT_ALB = 0,            // 0-2 albedo
-    MAT_ROUGH = 3,          // roughness
-    MAT_METAL = 4,          // metalness
+    MAT_ROUGH = 3,
+    MAT_METAL = 4,
     MAT_F0 = 5,             // specular F0
     MAT_TYPE = 6,           // MT_ below
     MAT_IOR = 7,            // index of refraction (glass)
     MAT_ABSORB = 8,         // 8-10 absorption inside glass, per world unit
     MAT_EMIS = 11,          // 11-13 emission
-    MAT_TEX = 14,           // procedural texture: 0 none, 1 marble, 2 stone, 3 bark-ish, 4 paper, 5 ashlar masonry
+    MAT_TEX = 14,           // procedural texture: PT_ below
     MAT_TEX_SCALE = 15,     // texture scale (world units)
     MAT_COL2 = 16,          // 16-18 second colour (also a glass's shadow tint, a mirror's tint)
-    MAT_BUMP = 19,          // bump amount
+    MAT_BUMP = 19,
     MAT_TRANSL = 20,        // translucency
     MAT_WET = 21,           // wet band height above the water
     MAT_MOSS = 22,          // moss amount in the wet band
-    MAT_MOSS_COL = 23,      // 23-25 moss colour
-    MAT_TEX_CONTRAST = 26,  // texture contrast (0: 1)
+    MAT_MOSS_COL = 23,      // 23-25
+    MAT_TEX_CONTRAST = 26,  // (0: 1)
     MAT_TEX_CELLS = 27,     // texture cells per repeat (> 0: the texture joins its copies)
     MAT_COURSE = 28,        // masonry: course height (world units)
     MAT_BLOCKS = 29,        // masonry: blocks per repeat (0: the texture's cells)
     MAT_JOINT = 30,         // masonry: joint width, as a share of the course
     MAT_IMG_COL = 31,       // colour image id + 1
     MAT_IMG_NORMAL = 32,    // normal map id + 1
-    MAT_NORMAL_STR = 33,    // normal map strength
+    MAT_NORMAL_STR = 33,
     MAT_IMG_MR = 34,        // metal / roughness image id + 1
     MAT_IMG_EMIS = 35,      // emission image id + 1
-    MAT_ALPHA_CUT = 36,     // alpha cut-off (0: 0.5)
+    MAT_ALPHA_CUT = 36,     // (0: 0.5)
     MAT_DETAIL = 37,        // surface detail amount
     MAT_DETAIL_PX = 38,     // surface detail size (picture pixels; 0: 24)
     MAT_MIRROR_REFL = 39,   // mirror reflectance (0: 1)
     MAT_MIRROR_RIPPLE = 40, // mirror ripple amplitude
     MAT_OPTIC = 41,         // per-eye optics: 1 always traced per eye, -1 never
     MAT_FILM = 42,          // thin film thickness (nm)
-    MAT_GLITTER = 43,       // glitter amount
+    MAT_GLITTER = 43,
     MAT_FLAKE_PX = 44,      // glitter flake size (px at 8K; 0: 10)
     MAT_DISP = 45,          // dispersion (index spread red to blue)
-    MAT_FLAKE_ROUGH = 46,   // flake roughness (0: 0.2)
+    MAT_FLAKE_ROUGH = 46,   // (0: 0.2)
     MAT_SHEER = 47,         // sheer: its open share
     MAT_PHANTOM = 48,       // phantom: seen only in depth, shows what lies behind it at its own depth
 };
-enum { MT_STD = 0, MT_GLASS = 1, MT_EMIT = 2, MT_MIRROR = 3 };     // MAT_TYPE values (MT_MIRROR: a horizontal mirror)
+enum { MT_STD = 0, MT_GLASS = 1, MT_EMIT = 2, MT_MIRROR = 3 };     // MAT_TYPE (MT_MIRROR: a horizontal mirror)
+enum { PT_NONE = 0, PT_MARBLE = 1, PT_STONE = 2, PT_FIBROUS = 3, PT_PAPER = 4, PT_MASONRY = 5 };      // MAT_TEX
 static V3 SUN_D, SUN_C; static float SUN_COS, SUN_TAN;
 
 // SKYP: the procedural sky (st_sky).  Slots not named are unused.
@@ -80,12 +85,12 @@ enum {
     SKY_GRADIENT = 15,      // exponent of the zenith-to-horizon gradient
     SKY_GLOW_HUG = 16,      // how tightly the horizon glow hugs the horizon (falloff with elevation)
     SKY_SUN_DISC = 17,      // sun disc brightness (per unit of the sun's colour)
-    SKY_CLOUD_COVER = 20,   // cloud coverage (0: no clouds)
+    SKY_CLOUD_COVER = 20,   // (0: no clouds)
     SKY_STRATUS_TOP = 21,   // stratus streaks (cloud type 0): the elevation they fade out by
     SKY_CLOUD_R = 22,       // layer height / cloud size (0: 2.5); stratus: how fast bands crowd toward the horizon
     SKY_CLOUD_SOFT = 23,    // cloud edge softness
     SKY_CLOUD_ALPHA = 25,   // cloud opacity
-    SKY_CLOUD_SEED = 27,    // cloud pattern seed
+    SKY_CLOUD_SEED = 27,
     SKY_STRATUS_CELLS = 28, // stratus: cells per repeat (0: 2)
     SKY_STRATUS_LIGHT = 29, // stratus: how much the undersides catch the glow below
     SKY_CLOUD_LIT = 30,     // 30-32 lit cloud colour
@@ -112,7 +117,10 @@ enum {
     SKY_DOME = 62,          // the clear sky between the deck's clouds lies on the deck too
     SKY_TOWER_H = 63,       // cloud columns: tower height, in deck heights (0: a flat deck)
 };
-static int NL; static float *LT;     // NL*8: x, y, z, radius, r, g, b, range
+
+// LT: NL sphere lights of LIGHT_FLOATS each (st_lights)
+static int NL; static float *LT;
+enum { LIGHT_POS = 0, LIGHT_RADIUS = 3, LIGHT_COL = 4, LIGHT_RANGE = 7, LIGHT_FLOATS = 8 };     // 0-2, 4-6: V3
 
 // WP: the water (st_water).  0-16 the mirror and its ripples, 17-36 the floating layer, 37 sky on the surface.
 static int WATER; static float WY; static float WP[48];
@@ -132,20 +140,21 @@ enum {
     WAT_GLOW = 16,          // the murky body glowing where it is lit
     WAT_COVER = 17,         // floating layer: coverage
     WAT_PIECE = 18,         // piece size (engine units)
-    WAT_PIECE_COL = 19,     // 19-21 piece colour
-    WAT_PIECE_TYPE = 22,    // piece type: 0 pads, 1 foam lace, 2 leaves, 3 flecks
+    WAT_PIECE_COL = 19,     // 19-21
+    WAT_PIECE_TYPE = 22,    // PIECE_ below
     WAT_GATHER = 23,        // gathering near shores
-    WAT_GATHER_REACH = 24,  // its reach
-    WAT_SEED = 25,          // seed
+    WAT_GATHER_REACH = 24,
+    WAT_SEED = 25,
     WAT_PIECE_MIN = 26,     // smallest piece (picture pixels)
     WAT_RING = 27,          // contact ring width (foam where something pierces the water)
     WAT_BLUR = 28,          // reflection blur (radians)
-    WAT_PIECE_COL2 = 29,    // 29-31 second piece colour
-    WAT_RING_COL = 32,      // 32-34 contact ring colour
+    WAT_PIECE_COL2 = 29,    // 29-31
+    WAT_RING_COL = 32,      // 32-34
     WAT_SHEEN = 35,         // roughness of the pieces (0: 0.45)
     WAT_PATCHY = 36,        // patchiness of the coverage
     WAT_SKY_SURF = 37,      // clear sky seen in the rippled water is shown at the surface's depth
 };
+enum { PIECE_PADS = 0, PIECE_FOAM = 1, PIECE_LEAVES = 2, PIECE_FLECKS = 3 };     // WAT_PIECE_TYPE
 
 // FOGP: the height fog and the medium's light (st_fog_params).  Slots not named are unused.
 static float FOGP[32];
@@ -181,33 +190,72 @@ static int NVOL;
 static float VOLP[MAXVOL * VS];
 enum {
     VOL_SHAPE = 0,          // 0 ellipsoid, 1 box
-    VOL_CENTRE = 1,         // 1-3 centre
+    VOL_CENTRE = 1,         // 1-3
     VOL_HALF = 4,           // 4-6 half-size (engine units)
     VOL_SIGMA = 7,          // extinction per engine unit
-    VOL_NOISE = 8,          // noise 0..1 (0 a smooth blob, 1 billowing)
+    VOL_NOISE = 8,          // 0..1 (0 a smooth blob, 1 billowing)
     VOL_BAND = 9,           // > 0: a band across the whole repeat (shaped in height and depth), noise cells per repeat
     VOL_SOFT = 10,          // edge softness 0..1
     VOL_ALB = 11,           // 11-13 scattering colour (albedo)
     VOL_EMIS = 14,          // 14-16 emission (radiance per unit extinction)
-    VOL_SEED = 17,          // seed
+    VOL_SEED = 17,
     VOL_FEATURE = 19,       // noise feature size (engine units)
 };
 
-// DAPPLE: a coarse pattern of shade in the sunlight (st_dapple; see DAPPLE in world.h).  Slot 7 is unused.
+// DAPPLE: a coarse pattern of shade in the sunlight (st_dapple, world.h).  Slot 7 is unused.
 static float DAPPLE[8];
 enum {
     DAP_DEPTH = 0,          // depth of the shade (0 off .. 1 black)
     DAP_CELLS = 1,          // patches per repeat
     DAP_SOFT = 2,           // edge softness
     DAP_LIT = 3,            // share of the world in light
-    DAP_SEED = 4,           // seed
+    DAP_SEED = 4,
     DAP_SLANT = 5,          // x slant per unit of height
     DAP_ZSCALE = 6,         // depth scale
 };
 
+// PER-COPY WORLDS.  An object flagged ST_F_VARY exists only in the copies its presence mask holds (bit n + 32 for copy
+// n, copies -32..31; copies beyond that take the nearest end).  So no two repeats need be alike: things come and go
+// across the picture, a few between neighbouring repeats (which the eyes compare), many across the whole picture.
+static int NOBJ_P;                  // objects with a presence mask
+static uint64_t *OPRES;             // per object: its presence mask
+static unsigned char *OVARY;        // per object: how it varies per copy (OV_ bits)
+static float *OTINT;                // per object x 64 copies: albedo tint (3) and glow gain (3)
+static int *LOBJ;                   // per light: the object it belongs to (-1: none), so it comes and goes with it
+static int NLOBJ;
+static int PERCOPY;                 // 1: every copy is shaded in its own world (no light borrowed from the twin)
+enum { OV_TINT = 2, OV_LUSTRE = 4 };    // OVARY: tinted per copy (OTINT), binocular lustre
+
+// DRIFT FIELDS.  A material's look as a smooth function of where the shaded point shows across the picture (u = its
+// picture column / W, from the copy it really is in), so the world can change across the picture - colour, glow, snow
+// or blossom cover, leaves thinning out - while neighbouring repeats (which the eyes compare) stay nearly alike.
+// Per drift: DCONST constants (DK_ below), then DNU samples over u in [-0.5, 1.5] of DCH channels (DR_ below).
+static int NMD;                     // materials with a drift entry
+static int *MDRIFT;                 // per material: its drift (-1: none)
+static int NDR;
+static float *DRL;                  // per drift: DCONST + DNU * DCH floats
+enum { DNU = 160, DCH = 9, DCONST = 8 };
+enum {
+    DR_TINT = 0,                    // 0-2 albedo tint
+    DR_GLOW = 3,                    // glow gain
+    DR_KEEP = 4,                    // share of the faces kept (dissolve)
+    DR_COVER = 5,                   // share covered
+    DR_COVER_COL = 6,               // 6-8
+};
+enum {
+    DK_SCALE = 0,                   // cover noise scale (engine units)
+    DK_TOPS = 1,                    // cover on tops only (0..1)
+    DK_ROUGH = 2,                   // cover roughness
+    DK_EDGE = 3,                    // cover edge softness
+    DK_ALT_Y = 4,                   // altitude: the height (engine Y, down) where it adds nothing
+    DK_ALT_RISE = 5,                // and the rise that adds 1
+    DK_RECOLOUR = 6,                // 1: the tint is a colour per unit of the surface's own luminance
+    DK_LUSTRE = 7,                  // brighter by that share in even copies, darker in odd
+};
+
 // what an eye sample sees (Samp.kind, water.h)
 enum {
-    SK_SKY = 0,             // the sky
+    SK_SKY = 0,
     SK_SURF = 1,            // a surface
     SK_MIRROR = 2,          // a surface seen in the water or a mirror
     SK_MIRROR_SKY = 3,      // the sky seen in the water or a mirror
@@ -215,27 +263,27 @@ enum {
     SK_NONE = 255,          // nothing (behind a sample that is not sheer)
 };
 
-static int NS_SUN = 8, NS_AO = 8, NS_LIGHT = 3, NS_GLOSS = 2;
+static int NS_SUN = 8, NS_AO = 8, NS_LIGHT = 3, NS_GLOSS = 2;     // samples per shading point (st_quality)
 static float BLEND = 0.06f, AO_RANGE = 1e9f, TOL = 0.75f;
 static int GI_BOUNCES = 3; static float GI_CLAMP = 6.0f;      // path traced bounce light: bounces, brightest path kept
 
-static st_scene *SCN;           // the canonical scene, for sheartrace
-// v28 TWO WORLDS: the picture's light comes from the world as modelled (SCN), but what the eyes see, and so the depth
-// of every surface in the stereogram, may come from a depth-edited copy of it (SCNV: the same primitives in the same
+// TWO WORLDS: the picture's light comes from the world as modelled (SCN), but what the eyes see, and so the depth of
+// every surface in the stereogram, may come from a depth-edited copy of it (SCNV: the same primitives in the same
 // order, moved along their eye rays - roundness.py).  Only the eye's own rays meet SCNV; a hit on primitive p at (u, v)
 // is then lit, shadowed, reflected and textured as the same (p, u, v) of the modelled world.  The central repeat shows
 // exactly the modelled picture; every repeat's depth (its separation) is the edited one.
+static st_scene *SCN;
 static st_scene *SCNV;
-static float *TVV;              // the visible triangles (v0, e1, e2), for the original point of a visible hit
-static float *SPHV;             // the visible spheres (centre, radius), when they differ from the modelled ones (CW)
+static float *TVV;              // the visible triangles (v0, e1, e2)
+static float *SPHV;             // the visible spheres, when they differ from the modelled ones (CW)
 static int HAS_GLASS;
 
-static inline int prim_mat(int p) { return p < NTRI ? TM[p] : SM[p - NTRI]; }     // a primitive's material
-static inline int prim_obj(int p) { return p < NTRI ? TO[p] : SO[p - NTRI]; }     // and its object
-static inline V3 slot3(const float *p, int slot) { return V(p[slot], p[slot + 1], p[slot + 2]); }   // a 3-float slot
+static inline int prim_mat(int p) { return p < NTRI ? TM[p] : SM[p - NTRI]; }
+static inline int prim_obj(int p) { return p < NTRI ? TO[p] : SO[p - NTRI]; }
+static inline V3 slot3(const float *p, int slot) { return V(p[slot], p[slot + 1], p[slot + 2]); }
 
-static inline float sepZ(float z) { return E * z / (D + z); }
-static inline float copyc(V3 p) { return p.x / (A * p.z); }
-static inline V3 shear(V3 p, float n) { return V(p.x + n * A * p.z, p.y, p.z); }
-static int VOFF;                                       // the copy offset of the sample being shaded (its representative is in copy 0)
-#pragma omp threadprivate(VOFF)
+// the shear T and the stereo geometry (see THE IDEA in stracer.c)
+static inline float sepZ(float z) { return E * z / (D + z); }       // the separation of depth z
+static inline float copyc(V3 p) { return p.x / (A * p.z); }        // copy coordinate: repeat n is [n - 1/2, n + 1/2)
+static inline V3 shear(V3 p, float n) { return V(p.x + n * A * p.z, p.y, p.z); }      // T^n
+static __thread int VOFF;       // the copy offset of the sample being shaded (its representative is in copy 0)

@@ -1,9 +1,12 @@
 // media.h - participating media: the height fog, shaped volumes, and the froxel grid that carries their light.
-// Part of stracer.c (a unity build): included in order, never on its own.
 
 static int HFOG_ON;                    // the height fog is part of the medium (set by st_fog_params)
-static int FG_NC, FG_NY, FG_NS;        // froxel grid size: copy coordinate x picture row x separation
-static float FG_S0, FG_S1;             // the separations the grid spans
+static float *FG;                      // the froxel grid (see THE FROXEL GRID; 0: no fog)
+static int FG_NC, FG_NY, FG_NS;        // its size: copy coordinate x picture row x separation
+static float FG_S0, FG_S1;             // the separations it spans
+static int FG_NK;                      // march steps through it (see READING THE GRID)
+static float FG_DS;                    // one step's separation
+static float *FGK;                     // per step: depth covered, 1 / separation, grid slot and weight in s
 
 // fbm noise rescaled to 0..1, periodic in x with period px
 static inline float fbm01(float x, float y, float z, int px, int oct) { return fbmp(x, y, z, px, oct) * 0.5f + 0.5f; }
@@ -33,6 +36,12 @@ static float fog_density(V3 p) {
 // VOLUMES: shaped, noisy pockets of medium - fog banks, cloud banks, mist pockets, glowing magical mist - placed in the
 // canonical repeat and repeated like everything else (their density is periodic in the copy coordinate).  Per volume:
 // the VOL_ slots in scene.h.
+// the height fog and the medium's light: 32 floats (the FOG_ slots in scene.h)
+void st_fog_params(const float *p) {
+    memcpy(FOGP, p, sizeof(float) * 32);
+    HFOG_ON = 1;
+}
+
 void st_volumes(int n, const float *p) {
     NVOL = n < MAXVOL ? (n > 0 ? n : 0) : MAXVOL;
     if (NVOL) memcpy(VOLP, p, sizeof(float) * VS * NVOL);
@@ -216,14 +225,14 @@ static V3 fog_sun_light(V3 P, V3 Pm, V3 vr) {
 }
 
 // The copies [k0, k1] of lamp L whose range may reach P: a lamp reaching many repeats keeps its 11 copies nearest to P.
-// LT layout: x, y, z, radius, r, g, b, range.
 static void fog_lamp_copies(const float *L, V3 P, V3 Pm, int *k0, int *k1) {
-    float lz = L[2], range = L[7];
-    float rw = WARP ? range * 1.5f * maxf(wfac(P), wfac(V(L[0], L[1], L[2]))) : range;
-    *k0 = (int)floorf((Pm.x - L[0] - rw) / (A * lz));
-    *k1 = (int)ceilf((Pm.x - L[0] + rw) / (A * lz));
+    V3 Lp = light_pos(L);
+    float range = L[LIGHT_RANGE];
+    float rw = WARP ? range * 1.5f * maxf(wfac(P), wfac(Lp)) : range;
+    *k0 = (int)floorf((Pm.x - Lp.x - rw) / (A * Lp.z));
+    *k1 = (int)ceilf((Pm.x - Lp.x + rw) / (A * Lp.z));
     if (*k1 - *k0 > 10) {
-        int mid = (int)floorf((Pm.x - L[0]) / (A * lz) + 0.5f);
+        int mid = (int)floorf((Pm.x - Lp.x) / (A * Lp.z) + 0.5f);
         *k0 = mid - 5;
         *k1 = mid + 5;
     }
@@ -236,21 +245,21 @@ static V3 fog_lamp_light(V3 acc, V3 P, V3 Pm, V3 vr) {
     int nl, all;
     const int *ids = lights_near(Pm, &nl, &all);
     for (int i = 0; i < nl; i++) {
-        const float *L = LT + (all ? i : ids[i]) * 8;
-        float lz = L[2], radius = L[3], range = L[7];
+        const float *L = light_at(all ? i : ids[i]);
+        float radius = L[LIGHT_RADIUS], range = L[LIGHT_RANGE];
         int k0, k1;
         fog_lamp_copies(L, P, Pm, &k0, &k1);
         for (int q = k0; q <= k1; q++) {
-            V3 Lc = V(L[0] + q * A * lz, L[1], L[2]);
+            V3 Lc = light_copy(L, (float)q);
             V3 dl = WARP ? sub(unwarp(Lc), unwarp(P)) : sub(Lc, Pm);
             float dist = len(dl);
             if (dist > range) continue;
             V3 dn = mul(dl, 1.0f / dist);
             float ph = hg(g, dot(vr, dn)) * 0.6f + 0.4f / (4 * PI);
-            float win = 1 - sstep(0.6f * range, range, dist);
+            float win = light_win(L, dist);
             V3 tr = WARP ? shadow(P, nrm(sub(Lc, P)), len(sub(Lc, P)) - radius * wfac(Lc) * 1.01f)
                          : shadow(Pm, dn, dist - radius * 1.01f);
-            acc = add(acc, mul(vm(V(L[4], L[5], L[6]), tr), ph * win / maxf(dist * dist, 4 * radius * radius)));
+            acc = add(acc, mul(vm(light_col(L), tr), ph * win / maxf(dist * dist, 4 * radius * radius)));
         }
     }
     return acc;
@@ -295,8 +304,7 @@ static void fog_cell(float c, float y, float s, float *out) {
             V3 Pw = add(EYEP, mul(d, tw));
             vdir = V(d.x, -d.y, d.z);
             P = add(Pw, mul(vdir, t - tw));
-            float cc = fabsf(d.y);
-            Fw = clampf((WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - cc, 5)) * WP[WAT_REFL], 0, 1);
+            Fw = water_fresnel(fabsf(d.y));
             tint = slot3(WP, WAT_TINT);
         }
         float sig_t;

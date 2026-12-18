@@ -1,16 +1,12 @@
 // sky.h - the sky: gradient, HDRI panorama, clouds, stars, sky irradiance.
-// Part of stracer.c (a unity build): included in order, never on its own.
 //
 // Radiance by direction (Y is down, so "up" is -Y and a direction's elevation is e = -d.y).  Everything in the sky
 // lies at infinity and is laid out in the copy coordinate u = d.x / (A d.z), periodic per repeat: every repeat shows
 // the same sky, and the sky joins its own copies.
 
-// ------------------------------------------------------------------------------------------------------------------
-// shared state and small helpers
-static int SKY_LITE;                 // per thread: bounce rays see the clouds' average, not their detail
-static float CL_UOVR = 1e30f;        // per thread: a cloud deck point's own copy coordinate (1e30: none, use the ray's)
-static float SKY_SEP = 0;            // per thread: the separation of the sky sample being shaded (render.h)
-#pragma omp threadprivate(SKY_LITE, CL_UOVR, SKY_SEP)
+static __thread int SKY_MEAN_ONLY;          // bounce rays see the clouds' average, not their detail
+static __thread float CL_UOVR = 1e30f;     // a cloud deck point's own copy coordinate (1e30: none, use the ray's)
+static __thread float SKY_SEP = 0;         // the separation of the sky sample being shaded (render.h)
 
 // the copy coordinate of a sky direction; on the deck (render.h sets CL_UOVR) the deck point's own
 static inline float sky_u(V3 d) { return CL_UOVR < 1e29f ? CL_UOVR : copyc(d); }
@@ -18,10 +14,8 @@ static inline float sky_u(V3 d) { return CL_UOVR < 1e29f ? CL_UOVR : copyc(d); }
 // the cloud deck's height in the pattern's units: a direction at elevation e meets it at ground distance (this / e)
 static inline float deck_height(void) { return maxf(SKYP[SKY_DECK_H] > 0 ? SKYP[SKY_DECK_H] : 1.0f, 0.05f); }
 
-// the water's reflectance at cos(incidence) c: Schlick's Fresnel, scaled by the water's reflectance setting
-static inline float water_fresnel(float c) {
-    return clampf((WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - c, 5)) * WP[WAT_REFL], 0, 1);
-}
+// the water's reflectance at cos(incidence) c
+static inline float water_fresnel(float c) { return clampf(schlick(WP[WAT_F0], c) * WP[WAT_REFL], 0, 1); }
 
 // the sun disc's limb darkening at mu = cos(angle to the sun's centre), inside the disc
 static inline float sun_limb(float mu) {
@@ -35,10 +29,10 @@ static inline float sun_limb(float mu) {
 // repeat is about E / D radians wide), tiled like every other part of the backdrop, with a wider blend across the
 // repeat edges (ENV_BLEND) so the slice's two ends cross-fade instead of meeting at a seam.
 static int ENV;                      // a panorama is loaded
-static int ENV_W, ENV_H;             // its size, pixels
-static unsigned char *ENVPX;         // its pixels, RGBE
+static int ENV_W, ENV_H;
+static unsigned char *ENVPX;         // RGBE
 static float ENV_ROT;                // its turn to the right (radians)
-static float ENV_STR = 1;            // its brightness
+static float ENV_STR = 1;
 static int ENV_BACK = 1;             // shown as the backdrop (0: the procedural sky is shown, the panorama only lights)
 static float ENV_BLEND = 0.25f;      // the cross-fade across the repeat edges of the visible slice
 static float ENV_DISC;               // the sun disc's brightness added to it
@@ -70,7 +64,7 @@ static inline EnvTap env_tap(V3 d, int w, int h) {
     EnvTap k;
     k.tx = fx - x0;
     k.ty = fy - y0;
-    k.xa = ((x0 % w) + w) % w;
+    k.xa = wrapi(x0, w);
     k.xb = (k.xa + 1) % w;
     k.y0 = y0;
     k.y1 = y0 + 1 < h ? y0 + 1 : y0;
@@ -80,14 +74,14 @@ static inline EnvTap env_tap(V3 d, int w, int h) {
 static inline V3 env_px(int x, int y) { return rgbe_px(ENVPX + ((size_t)y * ENV_W + x) * 4); }
 static inline V3 env_lr_px(int x, int y) { return slot3(ENV_LR, (y * ENV_LW + x) * 3); }
 
-static V3 env_at(V3 d) {             // the panorama in direction d
+static V3 env_at(V3 d) {
     EnvTap k = env_tap(d, ENV_W, ENV_H);
     V3 a = mix3(env_px(k.xa, k.y0), env_px(k.xb, k.y0), k.tx);
     V3 b = mix3(env_px(k.xa, k.y1), env_px(k.xb, k.y1), k.tx);
     return mul(mix3(a, b, k.ty), ENV_STR);
 }
 
-static V3 env_lr(V3 d) {             // the panorama averaged down, in direction d
+static V3 env_lr(V3 d) {             // averaged down
     EnvTap k = env_tap(d, ENV_LW, ENV_LH);
     V3 a = mix3(env_lr_px(k.xa, k.y0), env_lr_px(k.xb, k.y0), k.tx);
     V3 b = mix3(env_lr_px(k.xa, k.y1), env_lr_px(k.xb, k.y1), k.tx);
@@ -118,18 +112,13 @@ static V3 env_sky(V3 d, int with_sun) {     // the panorama, with the sun's disc
 // the pattern's depth coordinate grows with the logarithm of distance (a conformal map: a cell keeps the aspect
 // CL_ASPECT on screen while it goes on shrinking toward the horizon).  CL_ASPECT = 0: the flat sheet.
 static float CL_ASPECT = 0.5f;               // the cloud body's height-to-width ratio (0: a flat sheet)
-static __thread int CL_FLAT;                 // per thread: marched columns have real height, so keep the true sheet
+static __thread int CL_FLAT;                 // marched columns have real height, so keep the true sheet
 
 void st_cloud_aspect(float a) { CL_ASPECT = a; }
 
-// the deck's settings, with their defaults
-typedef struct {
-    int type;              // SKY_CLOUD_TYPE
-    float cov, soft;       // coverage, edge softness
-    float seed;
-    float sigma;           // extinction
-    float R;               // layer height / cloud size
-} CloudDeck;
+// the deck's settings, with their defaults: SKY_CLOUD_TYPE, coverage, edge softness, seed, extinction, and R, the
+// layer height / cloud size
+typedef struct { int type; float cov, soft, seed, sigma, R; } CloudDeck;
 
 static CloudDeck cloud_deck(void) {
     CloudDeck k;
@@ -149,8 +138,8 @@ static float worley2p(float x, float y, int px, float seed) {
     uint32_t sd = hash32((uint32_t)(seed * 1000.0f));
     for (int a = -1; a <= 1; a++) {
         for (int b = -1; b <= 1; b++) {
-            int cx = ix + a, cy = iy + b, wx = px > 0 ? ((cx % px) + px) % px : cx;
-            uint32_t h = hash32((uint32_t)wx * 73856093u ^ (uint32_t)cy * 19349663u ^ sd);
+            int cx = ix + a, cy = iy + b, wx = px > 0 ? wrapi(cx, px) : cx;
+            uint32_t h = hash32(cell_key(wx, cy, 0) ^ sd);
             float fx = cx + (h & 0xffff) / 65536.0f, fy = cy + (hash32(h) & 0xffff) / 65536.0f;   // the cell's point
             float dx = x - fx, dy = y - fy, d2 = dx * dx + dy * dy;
             if (d2 < best) best = d2;
@@ -478,7 +467,7 @@ static void cloud_layer(V3 d, float e, float mu, V3 *ccol, float *calpha) {
     CloudDeck k = cloud_deck();
     float u = sky_u(d);
     float Zh = deck_height() / maxf(e, 0.003f);                    // ground distance, layer heights
-    if (SKY_LITE) {
+    if (SKY_MEAN_ONLY) {
         cloud_mean(k.cov, e, ccol, calpha);
         return;
     }
@@ -577,8 +566,8 @@ static float star_field(float u, float el) {
     float star = 0;
     for (int a = -1; a <= 1; a++) {
         for (int b = -1; b <= 1; b++) {
-            int ju = ((iu + a) % nu + nu) % nu, je = ie + b;
-            uint32_t hsh = hash32((uint32_t)ju * 73856093u ^ (uint32_t)je * 19349663u ^ 0x5bd1e995u);
+            int ju = wrapi(iu + a, nu), je = ie + b;
+            uint32_t hsh = hash32(cell_key(ju, je, 0) ^ 0x5bd1e995u);
             float p = (hsh & 0xffff) / 65536.0f;
             if (p > SKYP[SKY_STAR_SHARE]) continue;                    // an empty cell
             uint32_t h2 = hash32(hsh), h3 = hash32(h2);
@@ -641,7 +630,7 @@ static V3 sky_procedural(V3 d, int with_sun) {
     }
     if (SKYP[SKY_STARS] > 0 && e > 0.01f && d.z > 0.05f) c = sky_stars(c, d, e);
     // the night sky's Milky Way and aurora: at infinity (they fuse with the stars), periodic in the copy coordinate
-    if ((SKYP[SKY_MILKY] > 0 || SKYP[SKY_AURORA] > 0) && e > 0.0f && d.z > 0.05f && !SKY_LITE) {
+    if ((SKYP[SKY_MILKY] > 0 || SKYP[SKY_AURORA] > 0) && e > 0.0f && d.z > 0.05f && !SKY_MEAN_ONLY) {
         // BUG(next step): the Milky Way and aurora use d.x / (A d.z) where the stars and clouds use CL_UOVR (sky_u)
         float u = copyc(d), el = asinf(clampf(e, -1, 1));
         float vis = sstep(0.0f, 0.03f, e);
@@ -665,7 +654,8 @@ static V3 sky_open(V3 d, int with_sun, int proc) {
 static V3 sky_dirx(V3 d, int with_sun, int proc, int lr) {
     int lr_panorama = ENV && lr && !proc;
     if (WATER && d.y > 0) {
-        // BUG(next step): with lr set and no panorama, the sky seen in the water is not given SKY_LITE (full detail)
+        // BUG(next step): with lr set and no panorama, the sky seen in the water is not given SKY_MEAN_ONLY
+        // (full detail)
         float F = water_fresnel(d.y);
         V3 dr = V(d.x, -d.y, d.z);
         V3 r = lr_panorama ? env_lr(dr) : sky_open(dr, 0, proc);
@@ -673,9 +663,9 @@ static V3 sky_dirx(V3 d, int with_sun, int proc, int lr) {
     }
     if (lr_panorama) return env_lr(d);
     if (!lr) return sky_open(d, with_sun, proc);
-    SKY_LITE = 1;
+    SKY_MEAN_ONLY = 1;
     V3 r = sky_open(d, with_sun, proc);
-    SKY_LITE = 0;
+    SKY_MEAN_ONLY = 0;
     return r;
 }
 
@@ -754,7 +744,7 @@ static V3 sky_irr(V3 n) {            // mean radiance of the unoccluded sky seen
     if (y0 < 0) y0 = 0;
     if (y1 > IRH - 1) y1 = IRH - 1;
     if (y0 > IRH - 1) y0 = IRH - 1;
-    int xa = ((x0 % IRW) + IRW) % IRW, xb = (xa + 1) % IRW;
+    int xa = wrapi(x0, IRW), xb = (xa + 1) % IRW;
     V3 a = mix3(IRR[y0 * IRW + xa], IRR[y0 * IRW + xb], tx);
     V3 c = mix3(IRR[y1 * IRW + xa], IRR[y1 * IRW + xb], tx);
     return mix3(a, c, ty);

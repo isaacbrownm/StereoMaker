@@ -1,4 +1,4 @@
-// implicit.h - IMPLICIT SURFACES for the shear-periodic tracer (included once by stracer.c, after the scene globals).
+// implicit.h - implicit surfaces: signed distance fields traced in the sheared world.
 //
 // An implicit object is a signed distance function (SDF) of the canonical point, written as a small tree of nodes
 // (primitives, booleans, transforms, displacement, fractals).  It rides in the sphere tree as its bounding sphere
@@ -45,22 +45,25 @@ static long IMP_STEPS, IMP_CALLS;    // march statistics (st_implicit_stats)
 static __thread int IMP_DIRL; static __thread V3 IMP_DIR; static __thread float IMP_JD;
 // MORPH: the field of copy n has parameter mp of node mn changed by n * mr (two channels).  Set per evaluation.
 static __thread int IM_MN0 = -1, IM_MN1 = -1, IM_MP0, IM_MP1; static __thread float IM_MD0, IM_MD1;
+
 static inline void imp_morph(int k, int copy) {
     const ImpObj *ob = &IMPO[k];
     IM_MN0 = ob->mn[0]; IM_MP0 = ob->mp[0]; IM_MD0 = ob->mr[0] * (float)copy;
     IM_MN1 = ob->mn[1]; IM_MP1 = ob->mp[1]; IM_MD1 = ob->mr[1] * (float)copy;
 }
+
 static inline int imp_morphs(int k) { return k >= 0 && IMPO[k].mn[0] >= 0; }
 
 static inline float imp_eps(float z, float prec) { return prec * (D + maxf(z, -0.9f * D)) / D; }
+
 // worley F1 / F2 (distances to the nearest and second-nearest feature point) in unit cells; px > 0: periodic in x
 // with period px cells (the cell index is wrapped before hashing, so a wrapped band's relief tiles exactly)
 static void worley(V3 p, float *f1, float *f2, int px) {
     V3 c = V(floorf(p.x), floorf(p.y), floorf(p.z)); float d1 = 9, d2 = 9;
     for (int k = -1; k <= 1; k++) for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
         V3 q = V(c.x + i, c.y + j, c.z + k);
-        int hx = (int)q.x; if (px > 0) hx = ((hx % px) + px) % px;
-        uint32_t h = hash32((uint32_t)hx * 73856093u ^ (uint32_t)(int)q.y * 19349663u ^ (uint32_t)(int)q.z * 83492791u);
+        int hx = px > 0 ? wrapi((int)q.x, px) : (int)q.x;
+        uint32_t h = hash32(cell_key(hx, (int)q.y, (int)q.z));
         V3 jit = V(0.1f + 0.8f * (h & 1023) / 1023.0f, 0.1f + 0.8f * ((h >> 10) & 1023) / 1023.0f,
                    0.1f + 0.8f * ((h >> 20) & 1023) / 1023.0f);
         V3 dd = sub(add(q, jit), p); float d = dot(dd, dd);
@@ -68,7 +71,9 @@ static void worley(V3 p, float *f1, float *f2, int px) {
     }
     *f1 = sqrtf(d1); *f2 = sqrtf(d2);
 }
+
 static inline float rnoise(V3 q, int px) { return px > 0 ? noise3p(q.x, q.y, q.z, px) : noise3(q); }
+
 // relief height in [-1, 1] (1: crest) at noise coordinate q; px > 0: periodic in x with period px (integer).
 // kind: 0 bumps (fbm), 1 ridges, 2 cells (cobbles, scales), 3 grain (velvet, sand), 4 fibres (stretched along y:
 // fur, bark, wood), 5 pits (craters, pores).  Every kind has a finite slope (RELIEF_LIP) so the march never
@@ -108,10 +113,12 @@ static inline void rot2(float *a, float *b, float w) {
     *a = c * x - s * y;
     *b = s * x + c * y;
 }
+
 static inline float smin(float a, float b, float k) {
     float h = clampf(0.5f + 0.5f * (b - a) / k, 0, 1);
     return b + (a - b) * h - k * h * (1 - h);
 }
+
 static inline float smax(float a, float b, float k) { return -smin(-a, -b, k); }
 
 // the field of node n at canonical point p; tr: if not 0, receives the node's trap (colour coordinate)
@@ -370,6 +377,7 @@ static inline void oct_enc(V3 n, float *u, float *v) {
     }
     *u = x; *v = y;
 }
+
 static inline V3 oct_dec(float u, float v) {
     V3 n = V(u, v, 1 - fabsf(u) - fabsf(v));
     if (n.z < 0) {
@@ -379,6 +387,7 @@ static inline V3 oct_dec(float u, float v) {
     }
     return nrm(n);
 }
+
 static inline int imp_of(int prim) { return (SPHI && prim >= NTRI && prim < NPRIM) ? SPHI[prim - NTRI] : -1; }
 static V3 imp_normal(int k, V3 p) {
     const float *P = IMPP + IMPO[k].off; float h = imp_eps(p.z, IMPO[k].prec);
@@ -386,6 +395,7 @@ static V3 imp_normal(int k, V3 p) {
     float c = ie(P, 0, V(p.x - h, p.y + h, p.z - h), 0), d = ie(P, 0, V(p.x + h, p.y + h, p.z + h), 0);
     return nrm(V(a - b - c + d, -a - b + c + d, -a + b - c + d));
 }
+
 // the sheartrace callback: first hit of implicit object (sphere prim) in (tmin, tmax) along canonical o + t d
 static int impl_hit(void *user, int prim, const float o[3], const float d[3], float tmin, float tmax, int mode,
                     float *t, float *u, float *v) {
@@ -431,6 +441,7 @@ static int impl_hit(void *user, int prim, const float o[3], const float d[3], fl
     oct_enc(imp_normal(k, q), u, v);
     return 1;
 }
+
 // the trap (colour coordinate) at canonical point p
 static float imp_trap(int k, V3 p, int copy) {
     if (IMPO[k].mn[0] >= 0) imp_morph(k, copy); else IM_MN0 = IM_MN1 = -1;
@@ -464,6 +475,7 @@ void st_implicits(int n, const float *objs, int np, const float *prog, const int
     SPHI = malloc(sizeof(int) * (size_t)(NSPH + 1)); memcpy(SPHI, sphi, sizeof(int) * (size_t)NSPH);
     if (SCN) st_set_implicit(SCN, impl_hit, 0);
 }
+
 // tools: the march's call and step counts since the last call (then reset)
 void st_implicit_stats(double *out) {
     out[0] = (double)IMP_CALLS;
@@ -471,16 +483,19 @@ void st_implicit_stats(double *out) {
     IMP_CALLS = 0;
     IMP_STEPS = 0;
 }
-// the field at a list of canonical points (for tools: bounds, slices, tests)
-// evaluate a compiled program that is not uploaded (Python uses it for tight bounds before build)
+
+// tools: a compiled program that is not uploaded, at a list of canonical points (tight bounds before the build)
 void st_field_eval(const float *prog, int n, const float *pts, float *out) {
     IM_MN0 = IM_MN1 = -1;
     for (int i = 0; i < n; i++) out[i] = ie(prog, 0, V(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]), 0);
 }
-// relief height samples (for measuring each kind's slope)
+
+// tools: relief height samples (for measuring each kind's slope)
 void st_relief_eval(int kind, int oct, int px, int n, const float *pts, float *out) {
     for (int i = 0; i < n; i++) out[i] = relief_h(V(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]), kind, oct, px);
 }
+
+// tools: implicit object k's field at a list of canonical points (bounds, slices, tests)
 void st_implicit_eval(int k, int n, const float *pts, float *out) {
     for (int i = 0; i < n; i++) out[i] = ie(IMPP + IMPO[k].off, 0, V(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]), 0);
 }

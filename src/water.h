@@ -1,5 +1,4 @@
 // water.h - the water mirror, the sample record, the floating layer, and the light of a sample's canonical point.
-// Part of stracer.c (a unity build): included in order, never on its own.
 
 // ------------------------------------------------------------------------------------------------------------------
 // THE WATER MIRROR.  A horizontal mirror whose ripples are a pattern in each repeat's own frame (periodic in the copy
@@ -39,19 +38,6 @@ static V3 water_normal(float u, float y) {
         }
     }
     return nrm(V(rx, -1, rz));
-}
-
-// the share of light the water reflects, for c = |cos| of the angle of incidence (Schlick, scaled by WAT_REFL)
-static inline float water_fresnel_w(float c) {
-    return clampf((WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - c, 5)) * WP[WAT_REFL], 0, 1);
-}
-
-// the water's colour along incident ray I off normal Nw, reflecting Lrefl: the tinted reflection over the lit body
-static V3 water_color(V3 I, V3 Nw, V3 Lrefl) {
-    float F = water_fresnel_w(fabsf(dot(I, Nw)));
-    V3 tint = slot3(WP, WAT_TINT), body = slot3(WP, WAT_BODY);
-    V3 under = vm(body, sky_irr(V(0, -1, 0)));
-    return add(mul(vm(Lrefl, tint), F), mul(under, 1 - F));
 }
 
 // a reflected ray must leave its mirror: off one below the eye (sg < 0) it rises (y up is negative), off one above it
@@ -110,9 +96,9 @@ static inline void place_flat(Samp *s, float x, float sep) {
     s->x0 = wrapx(x, sep);
 }
 
-static inline float pwin(float c) {             // partition-of-unity weight for a copy coordinate
-    return smooth01((0.5f + BLEND - fabsf(c)) / (2 * BLEND));
-}
+// partition-of-unity weight for copy coordinate c, blended over b on either side of the repeat edge
+static inline float pwin_b(float c, float b) { return smooth01((0.5f + b - fabsf(c)) / (2 * b)); }
+static inline float pwin(float c) { return pwin_b(c, BLEND); }
 
 // TRUE OPTICS.  Repeat m of a canonical point is, exactly, what an eye m eye-spacings to the side sees of it (T^-m
 // takes the eye to EYE + m E and the copy to the canonical thing).  For light that does not depend on the eye that
@@ -139,8 +125,9 @@ static inline float eye_shift(const Samp *s, V3 Pk, int k) {
     return CW ? (s->m * cw_kc(s->hit.prim, Pk) - k) * E : (s->m - k) * E;
 }
 
-// the highlight record shade() leaves in REC_ (light.h), so a sample's highlights can be re-aimed (spec_fix, render.h):
-// roughness (< 0: no highlight), F0, metalness, albedo; the sun's visibility; the strongest lamp's position and light
+// the highlight record shade() leaves in REC_ (bounce.h), so a sample's highlights can be re-aimed (spec_fix,
+// render.h): roughness (< 0: no highlight), F0, metalness, albedo; the sun's visibility; the strongest lamp's position
+// and light
 typedef struct { float ro, f0, me; V3 al, sv, lp, li; } HlRec;
 static inline HlRec rec_get(void) {
     HlRec r = {REC_RO, REC_F0, REC_ME, REC_AL, REC_SV, REC_LP, REC_LI};
@@ -181,11 +168,6 @@ static inline MatS plain_mat(V3 alb, float rough, float f0, float ior) {
 // meniscus attraction of the 'Cheerios effect', Vella & Mahadevan 2005), and a ring of foam clings where a trunk or
 // post pierces the water: the line where its reflection begins.  (WP slots WAT_COVER .. WAT_PATCHY in scene.h)
 
-enum { PIECE_PADS = 0, PIECE_FOAM = 1, PIECE_LEAVES = 2, PIECE_FLECKS = 3 };     // WAT_PIECE_TYPE values
-
-static inline uint32_t hcell(int cx, int cy, uint32_t sd) {
-    return hash32((uint32_t)cx * 73856093u ^ (uint32_t)cy * 19349663u ^ sd);
-}
 // nearest point of a jittered grid periodic in x (px cells): its distance (in a per-cell rotated, stretched frame when
 // st > 1: leaves), the next nearest (*f2), and the cell's hash (*hc)
 static float wcell(float x, float y, int px, uint32_t sd, float st, uint32_t *hc, float *f2) {
@@ -194,8 +176,8 @@ static float wcell(float x, float y, int px, uint32_t sd, float st, uint32_t *hc
     uint32_t hb = 0;
     for (int a = -1; a <= 1; a++) {
         for (int b = -1; b <= 1; b++) {
-            int cx = ix + a, cy = iy + b, wx = px > 0 ? ((cx % px) + px) % px : cx;
-            uint32_t h = hcell(wx, cy, sd), h2 = hash32(h);
+            int cx = ix + a, cy = iy + b, wx = px > 0 ? wrapi(cx, px) : cx;
+            uint32_t h = hash32(cell_key(wx, cy, 0) ^ sd), h2 = hash32(h);
             float fx = cx + 0.15f + 0.7f * (h & 0xffff) / 65536.0f, fy = cy + 0.15f + 0.7f * (h2 & 0xffff) / 65536.0f;
             float dx = x - fx, dy = y - fy;
             if (st > 1) {
@@ -259,11 +241,8 @@ static float wsurf_val(float u, float zw, float ex, uint32_t *hc) {
         return -1;
     }
     float sep = E * z / zw;
-    float L = log2f(wsurf_pieces(z, sep));
-    if (L > 12) L = 12;
-    int k = (int)floorf(L);
-    float fr = L - k;
-    fr = fr * fr * (3 - 2 * fr);
+    int k;
+    float fr = pow2_level(wsurf_pieces(z, sep), 12, &k);
     uint32_t sd = hash32((uint32_t)(WP[WAT_SEED] * 977.0f) + 17u);
     float q = wsurf_q(zw), out = 0, wb = -1;
     float far = 1 - 0.5f * sstep(0.8f, 0.97f, sep / E);
@@ -296,7 +275,7 @@ static float wsurf_shore(V3 Q, float *dmin) {
     for (int i = 0; i < 6; i++) {
         float a = i * (PI / 3) + 0.3f;
         Hit h;
-        if (world_trace(o, V(cosf(a), 0, sinf(a)), 0, best, ST_CLOSEST, &h) && h.t < best) best = h.t;
+        if (trace(SCN, o, V(cosf(a), 0, sinf(a)), 0, best, ST_CLOSEST, &h) && h.t < best) best = h.t;
     }
     *dmin = best < reach ? best : 1e30f;
     return WP[WAT_GATHER_REACH] > 0 ? clampf(1 - best / WP[WAT_GATHER_REACH], 0, 1) : 0;
@@ -505,7 +484,7 @@ static V3 water_blurred(V3 Pw, float sg, V3 rd, Rng *rng) {
 // WAT_GLINT_ROUGH: they stretch into glitter paths and shimmering columns) and the murky body glowing where it is lit
 // (WAT_GLOW).  The mirror carries the sharp reflections; this the light.
 static V3 water_glints(V3 I, V3 Nw, V3 Pw, const Rng *rng) {
-    float Fw = water_fresnel_w(fabsf(dot(I, Nw)));
+    float Fw = water_fresnel(fabsf(dot(I, Nw)));
     int glints = WP[WAT_GLINT_ROUGH] > 0;
     V3 body = mul(slot3(WP, WAT_BODY), WP[WAT_GLOW] * (1 - Fw) * 3.0f);
     MatS mw = plain_mat(body, glints ? WP[WAT_GLINT_ROUGH] : 1.0f, glints ? WP[WAT_F0] * WP[WAT_REFL] : 0, 1.33f);
@@ -519,9 +498,8 @@ static V3 shade_mirror(const Samp *s, float y, Rng *rng) {
     V3 R0 = shear(s->refl.P, (float)-s->m);
     float c0 = copyc(R0);
     int water = s->mir < 0;
-    Mir mr;
-    if (!water) mr = mirror_of(s->mir, s->mir_y);
-    float my = water ? WY : s->mir_y, sg = my > EYEP.y ? -1.0f : 1.0f;
+    Mir mr = water ? water_mirror() : mirror_of(s->mir, s->mir_y);
+    float my = mr.y, sg = my > EYEP.y ? -1.0f : 1.0f;
     int glints = water && (WP[WAT_GLINT_ROUGH] > 0 || WP[WAT_GLOW] > 0);
     V3 out = V(0, 0, 0), ai = V(0, 0, 0), aa = V(0, 0, 0), an = V(0, 0, 0);
     float ws = 0;
@@ -538,12 +516,11 @@ static V3 shade_mirror(const Samp *s, float y, Rng *rng) {
         Rng r = *rng;
         AUX_IND = AUX_ALB = AUX_N = V(0, 0, 0);
         V3 L = water && WP[WAT_BLUR] > 0 ? water_blurred(Pw, sg, rd, &r) : trace_refl(Pw, sg, rd, &r);
-        out = add(out, mul(water ? water_color(I, Nw, L) : mirror_color(&mr, I, Nw, L), w));
+        out = add(out, mul(mirror_color(&mr, I, Nw, L), w));
         ws += w;
         if (glints) out = add(out, mul(water_glints(I, Nw, Pw, rng), w));
         // the mirror passes the reflected point's bounce light on, scaled like the rest of its light
-        float F = water ? water_fresnel_w(fabsf(dot(I, Nw))) : mirror_F(&mr, I, Nw);
-        V3 wf = mul(water ? slot3(WP, WAT_TINT) : mr.tint, F * w);
+        V3 wf = mul(mr.tint, mirror_F(&mr, I, Nw) * w);
         ai = add(ai, vm(AUX_IND, wf));
         aa = add(aa, vm(AUX_ALB, wf));
         an = add(an, mul(AUX_N, w));
