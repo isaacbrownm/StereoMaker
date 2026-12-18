@@ -858,7 +858,14 @@ ST_INLINE int st_world_mode(const st_scene *S, const float o[3], const float d[3
     float ca = (o[0] + d[0] * t0) / (A * za), cb = (o[0] + d[0] * t1) / (A * zb);
     int up = ca <= cb;
     float cmin = up ? ca : cb, cmax = up ? cb : ca;
-    if (!(cmax - cmin + 2 * CE < ST_MAX_COPIES)) return 0;      // (also catches a NaN)
+    if (!(cmax - cmin + 2 * CE < ST_MAX_COPIES)) {
+        // a ray running almost along the picture crosses more copies than can be tried: the ones nearest its start
+        // (where it meets a wall a few copies along, it must still meet it)
+        if (!(fabsf(ca) < 1e7f)) return 0;                         // (also catches a NaN)
+        float span = ST_MAX_COPIES - 2 * CE - 2;
+        cmin = up ? ca : ca - span;
+        cmax = up ? ca + span : ca;
+    }
     int nlo = (int)floorf(cmin - CE), nhi = (int)ceilf(cmax + CE);
 
     // Each copy in turn, until one starts beyond the nearest hit: its stretch of the ray (t at copy coordinate c is
