@@ -339,11 +339,18 @@ static void see_mirror(Samp *s, float x, V3 d, Hit *h) {
 // what the modelled world shows there, and it is what is lit.  So too where a thing under its homology (st_round)
 // sinks its base a little behind the ground in the visible world: the ground seen there lies under the thing in the
 // modelled world, in its shadow, and what is lit is the thing in front of it.
-// does hit g, in front of h on that ray, take its place?  (Out of line: in see_surface it changes how the compiler
-// fuses that function's arithmetic, and every render's last bits.)
-static __attribute__((noinline)) int cw_unbury_takes(const Hit *h, const Hit *g) {
+// does hit g, in front of h on that ray, take its place?  A rounded thing takes it only where its visible image stands
+// about as deep as h's (UNBURY_NEAR): the ground just under it.  A tall thing far in front of what is seen there (a
+// tower before a mountain) blocks that ray only because each copy's eye sees the real world a little aside; in the
+// visible world it stands elsewhere, and lighting it there paints the thing on the mountain.  (Out of line: in
+// see_surface it changes how the compiler fuses that function's arithmetic, and every render's last bits.)
+#define UNBURY_NEAR 0.9f
+static __attribute__((noinline)) int cw_unbury_takes(const Hit *h, const Hit *g, V3 Ec, V3 dn, float L) {
     if (prim_obj(g->prim) == prim_obj(h->prim)) return !(g->prim == h->prim && g->copy == h->copy);
-    return rh_of(g->prim) && !rh_of(h->prim);
+    if (!rh_of(g->prim) || rh_of(h->prim)) return 0;
+    float zg = cw_carry(g->prim, shear(add(Ec, mul(dn, g->t)), (float)-g->copy), 1).z - EYEP.z;
+    float zh = cw_carry(h->prim, shear(add(Ec, mul(dn, L)), (float)-h->copy), 1).z - EYEP.z;
+    return zg > UNBURY_NEAR * zh;
 }
 static V3 cw_unbury(Hit *h, V3 Pm) {
     V3 Ec = shear(EYEP, (float)h->copy);
@@ -353,7 +360,7 @@ static V3 cw_unbury(Hit *h, V3 Pm) {
     V3 dn = mul(dv, 1.0f / L);
     Hit g;
     if (!trace(SCN, Ec, dn, 0, L * (1 - 1e-4f), ST_CLOSEST, &g)) return Pm;
-    if (!cw_unbury_takes(h, &g)) return Pm;
+    if (!cw_unbury_takes(h, &g, Ec, dn, L)) return Pm;
     *h = g;
     return add(Ec, mul(dn, g.t));
 }
