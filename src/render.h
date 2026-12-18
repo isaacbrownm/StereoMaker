@@ -272,9 +272,27 @@ static void see_mirror(Samp *s, float x, V3 d, Hit *h) {
     s->kind = SK_MIRROR_SKY;
     place_flat(s, x, E);
 }
+// TWO WORLDS: A THING THAT OVERLAPS ITS OWN COPIES (a mountain range wider than its repeat).  Copies interpenetrate,
+// and an edit that changes a thing's depth changes which copy is in front: the visible world can show a copy whose
+// modelled point lies inside the next one, lit black.  The modelled point lies on the real ray from the eye that copy
+// is seen from (the central eye sheared by the copy); if the thing's own other copy is in front on that ray, that is
+// what the modelled world shows there, and it is what is lit.
+static V3 cw_unbury(Hit *h, V3 Pm) {
+    V3 Ec = shear(EYEP, (float)h->copy);
+    V3 dv = sub(Pm, Ec);
+    float L = len(dv);
+    if (!(L > 0)) return Pm;
+    V3 dn = mul(dv, 1.0f / L);
+    Hit g;
+    if (!trace(SCN, Ec, dn, 0, L * (1 - 1e-4f), ST_CLOSEST, &g)) return Pm;
+    if (prim_obj(g.prim) != prim_obj(h->prim) || (g.prim == h->prim && g.copy == h->copy)) return Pm;
+    *h = g;
+    return add(Ec, mul(dn, g.t));
+}
 static void see_surface(Samp *s, V3 d, Hit *h) {
     V3 P = add(EYEP, mul(d, h->t));                         // what the eyes see (two worlds: the edited depth)
     V3 Pm = model_point(h->prim, &h->u, &h->v, h->copy, P); // what is lit (two worlds: the modelled point)
+    if (CW && SCNV) Pm = cw_unbury(h, Pm);
     s->kind = SK_SURF;
     s->hit = prim_pt(h, Pm);
     s->obj = prim_obj(h->prim);

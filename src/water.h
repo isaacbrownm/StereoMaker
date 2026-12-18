@@ -429,6 +429,14 @@ static V3 surface_view(const Samp *s, const Geo *g, V3 Pk, int k, int optic) {
 static V3 shade_surface(const Samp *s, Rng *rng) {
     V3 Q = shear(s->hit.P, (float)-s->m);
     float c0 = copyc(Q);
+    // two worlds: the sample's repeat is its visible point's, but the modelled point it lights lies at another depth
+    // and so in another place in the repeat - whole repeats over where compression is strong.  Its blend runs over the
+    // copies around its own repeat (r over), else no window covers it and it goes black.
+    int r = CW ? (int)floorf(c0 + 0.5f) : 0;
+    if (r) {
+        Q = shear(Q, (float)-r);
+        c0 = copyc(Q);
+    }
     int optic = samp_optic(s);
     V3 out = V(0, 0, 0), ai = V(0, 0, 0), aa = V(0, 0, 0), an = V(0, 0, 0);
     float ws = 0, wbest = -1;
@@ -439,8 +447,8 @@ static V3 shade_surface(const Samp *s, Rng *rng) {
         if (w <= 1e-4f) continue;
         V3 Pk = shear(Q, (float)k);
         Geo g;
-        hit_geo(s->hit.prim, s->hit.u, s->hit.v, s->hit.copy - s->m + k, Pk, &g);
-        V3 Vv = surface_view(s, &g, Pk, k, optic);
+        hit_geo(s->hit.prim, s->hit.u, s->hit.v, s->hit.copy - s->m - r + k, Pk, &g);
+        V3 Vv = surface_view(s, &g, Pk, k + r, optic);
         Rng r = *rng;
         out = add(out, mul(shade(&g, Vv, 0, &r), w));
         ws += w;
@@ -457,7 +465,7 @@ static V3 shade_surface(const Samp *s, Rng *rng) {
     AUX_IND = mul(ai, iw);
     AUX_ALB = mul(aa, iw);
     AUX_N = nrm(an);
-    best.lp = shear(best.lp, (float)-kbest);            // the highlight record in the canonical frame
+    best.lp = shear(best.lp, (float)(r - kbest));       // the highlight record in the canonical frame
     rec_set(best);
     return mul(out, iw);
 }
