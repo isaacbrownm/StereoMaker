@@ -22,11 +22,17 @@ static inline float hg(float g, float mu) {
 // the copy coordinate), so every repeat shows the same fog.
 static float fog_density(V3 p) {
     float hgt = WY - p.y;                                                    // height above the water
+    // (a layer with no height given is even, as thick at every height)
     float haze = FOGP[FOG_HAZE_H] > 0 ? FOGP[FOG_HAZE] * expf(-maxf(hgt, 0) / FOGP[FOG_HAZE_H]) : FOGP[FOG_HAZE];
-    float base = FOGP[FOG_MIST] * expf(-maxf(hgt, 0) / FOGP[FOG_MIST_H]) + haze;
-    int cells = (int)FOGP[FOG_LUMP_CELLS];
-    float n = fbm01(copyc(p) * FOGP[FOG_LUMP_CELLS], p.y / FOGP[FOG_LUMP_SIZE], p.z / FOGP[FOG_LUMP_SIZE], cells, 4);
-    float lump = sstep(FOGP[FOG_LUMP_LEVEL], FOGP[FOG_LUMP_LEVEL] + 0.35f, n);
+    float base = FOGP[FOG_MIST_H] > 0 ? FOGP[FOG_MIST] * expf(-maxf(hgt, 0) / FOGP[FOG_MIST_H]) + haze
+                                       : FOGP[FOG_MIST] + haze;
+    float lump = 1;
+    if (FOGP[FOG_LUMP_SIZE] > 0) {                                           // (no lump size: no lumps)
+        int cells = (int)FOGP[FOG_LUMP_CELLS];
+        float n = fbm01(copyc(p) * FOGP[FOG_LUMP_CELLS], p.y / FOGP[FOG_LUMP_SIZE], p.z / FOGP[FOG_LUMP_SIZE], cells,
+                        4);
+        lump = sstep(FOGP[FOG_LUMP_LEVEL], FOGP[FOG_LUMP_LEVEL] + 0.35f, n);
+    }
     // the air thins out into the sky
     float fade = FOGP[FOG_FADE_Z1] > 0 ? 1 - sstep(FOGP[FOG_FADE_Z0], FOGP[FOG_FADE_Z1], p.z) : 1;
     return base * (FOGP[FOG_LUMP_FLOOR] + (1 - FOGP[FOG_LUMP_FLOOR]) * lump) * fade;
