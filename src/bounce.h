@@ -38,10 +38,15 @@ static inline V3 refract_dir(V3 I, V3 n, float eta, float ci, float k) {
     return nrm(add(mul(I, eta), mul(n, eta * ci - sqrtf(k))));
 }
 
-// a half vector drawn from the GGX distribution of roughness a around N (t, b: N's basis)
-static inline V3 ggx_half(V3 N, V3 t, V3 b, float a, float u, float v) {
-    float ct = sqrtf((1 - u) / (1 + (a * a - 1) * u)), st = sqrtf(maxf(0, 1 - ct * ct)), ph = 2 * PI * v;
-    return add(circle_pt(t, b, st, ph), mul(N, ct));
+// a half vector drawn from the GGX normals of roughness a that the viewer Vv sees (t, b: N's basis).  In the frame
+// (t, b, N) stretched by 1/a the visible normals form a spherical cap around the view (Dupuy & Benyoub 2023), so a
+// reflected ray is seldom lost below the surface: rough surfaces get far less grain at grazing angles than with
+// normals drawn from D cos.
+static inline V3 ggx_vndf(V3 N, V3 t, V3 b, V3 Vv, float a, float u, float v) {
+    V3 Vs = nrm(V(a * dot(Vv, t), a * dot(Vv, b), maxf(dot(Vv, N), 1e-3f)));   // the view, stretched
+    float z = (1 - u) * (1 + Vs.z) - Vs.z, s = sqrtf(maxf(0, 1 - z * z)), ph = 2 * PI * v;
+    V3 Hs = add(V(s * cosf(ph), s * sinf(ph), z), Vs);                           // a point of the cap, plus the view
+    return nrm(add(add(mul(t, a * Hs.x), mul(b, a * Hs.y)), mul(N, Hs.z)));       // unstretched
 }
 
 // WORLD-LOCKED CELLS: the key of the cell of the canonical world that holds Pc (P: where it is shaded), k ray
@@ -196,8 +201,9 @@ static int emitter_backed(V3 P) {
     return 0;
 }
 
-// sample a bounce direction from a surface's reflection: the diffuse lobe (cosine) or, with spec_ok, the GGX lobe,
-// picked by their expected weights.  Returns the weight f cos / pdf (0: the ray goes below the surface).
+// sample a bounce direction from a surface's reflection: the diffuse lobe (cosine) or, with spec_ok, the GGX lobe
+// (through its visible normals), picked by their expected weights.  Returns the weight f cos / pdf (0: the ray goes
+// below the surface).
 static V3 bsdf_sample(const MatS *m, V3 N, V3 Ng, V3 Vv, int spec_ok, float u1, float u2, float u3, V3 *L) {
     float nv = maxf(dot(N, Vv), 1e-3f);
     V3 F0 = mat_F0(m);
@@ -216,12 +222,12 @@ static V3 bsdf_sample(const MatS *m, V3 N, V3 Ng, V3 Vv, int spec_ok, float u1, 
         return mul(kd, 1.0f / (1 - ps));
     }
     float a = maxf(m->rough * m->rough, 0.001f);
-    V3 Hh = ggx_half(N, t, b, a, u1, u2);
+    V3 Hh = ggx_vndf(N, t, b, Vv, a, u1, u2);
     *L = refl(mul(Vv, -1), Hh);
-    float nl = dot(N, *L), vh = dot(Vv, Hh), nh = dot(N, Hh);
-    if (nl <= 0 || dot(*L, Ng) <= 0 || vh <= 0 || nh <= 0) return V(0, 0, 0);
+    float nl = dot(N, *L), vh = dot(Vv, Hh);
+    if (nl <= 0 || dot(*L, Ng) <= 0 || vh <= 0) return V(0, 0, 0);
     V3 F = F_sch(F0, vh);
-    return mul(F, G_sm(nv, nl, a) * vh / (nv * nh) / ps);    // f cos / pdf for a half vector drawn from D cos
+    return mul(F, G_sm(nv, nl, a) / G1_smith(nv, a) / ps);  // f cos / pdf, the pdf of a visible normal: G1 D / (4 nv)
 }
 
 // a path being traced: where its next ray starts and goes, the light it has gathered, its throughput, and the glass
@@ -606,7 +612,7 @@ static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng) {
             float u, v;
             r2(i, o1, o2, &u, &v);
             if (eyed) u = minf(u, 0.96f);                                // no far tail: it only makes fireflies
-            // the half vector: ggx_half, spelled out (see BIT-EXACT OUTPUT)
+            // a GGX half vector drawn from D cos, written out (see BIT-EXACT OUTPUT)
             float ct = sqrtf((1 - u) / (1 + (a * a - 1) * u)), stt = sqrtf(maxf(0, 1 - ct * ct)), ph = 2 * PI * v;
             V3 Hh = add(add(mul(t, stt * cosf(ph)), mul(b, stt * sinf(ph))), mul(N, ct));
             if (perfect) Hh = N;

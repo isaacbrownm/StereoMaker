@@ -31,8 +31,37 @@ static void metal_lobe_choice(void) {
     check(bad == 0, "bsdf_sample on a pure metal at u3 = 1 gives a finite weight");
 }
 
+// the glossy lobe's sampler is unbiased: for a white metal its mean weight (f cos / pdf over the dice) equals the
+// integral of brdf_eval over the hemisphere, taken independently with cosine-distributed directions
+static void glossy_sampler_unbiased(void) {
+    MatS m;
+    memset(&m, 0, sizeof m);
+    m.alb = V(1, 1, 1);
+    m.metal = 1;
+    V3 N = V(0, 0, 1), t, b, L;
+    basis(N, &t, &b);
+    float worst = 0;
+    int n = 800;
+    for (int ri = 0; ri < 4; ri++) for (int vi = 0; vi < 3; vi++) {
+        m.rough = (float[]){0.4f, 0.6f, 0.8f, 1.0f}[ri];
+        float th = (float[]){0, 60, 80}[vi] * PI / 180;
+        V3 Vv = V(sinf(th), 0, cosf(th));
+        double sampled = 0, integral = 0;
+        for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) {
+            float u = (i + 0.5f) / n, v = (j + 0.5f) / n;
+            sampled += bsdf_sample(&m, N, N, Vv, 1, u, v, 0, &L).x;
+            L = add(circle_pt(t, b, sqrtf(u), 2 * PI * v), mul(N, sqrtf(1 - u)));
+            integral += brdf_eval(&m, N, Vv, L).x * PI / L.z;                // f cos / (cos / pi)
+        }
+        worst = maxf(worst, fabsf((float)(sampled / integral) - 1));
+    }
+    printf("    (largest difference: %.2f%%)\n", worst * 100);
+    check(worst < 0.01f, "the glossy sampler's mean weight matches the BRDF it samples (within 1%)");
+}
+
 int main(void) {
     metal_lobe_choice();
+    glossy_sampler_unbiased();
     printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures != 0;
 }

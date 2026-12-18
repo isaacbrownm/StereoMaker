@@ -421,6 +421,13 @@ static inline float G_sm(float nv, float nl, float a) {
     return (nv / (nv * (1 - k) + k)) * (nl / (nl * (1 - k) + k));
 }
 
+// the exact Smith shadowing of one direction (cos nv > 0): how much of the surface's normals a viewer at nv sees, which
+// normalises the visible normals ggx_vndf draws from (G_sm is Schlick's form of G1(nv) G1(nl))
+static inline float G1_smith(float nv, float a) {
+    float tan2 = (1 - nv * nv) / (nv * nv);
+    return 2 / (1 + sqrtf(1 + a * a * tan2));
+}
+
 static inline V3 F_sch(V3 f0, float vh) {
     float f = powf(1 - clampf(vh, 0, 1), 5);
     return add(f0, mul(sub(V(1, 1, 1), f0), f));
