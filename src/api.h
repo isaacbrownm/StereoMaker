@@ -19,6 +19,7 @@ void st_camera(int w, int h, float e, float d, float xc, float yh) {
     XC = xc;
     YH = yh;
     EYEP = V(0, 0, -D);
+    RD_STALE = 1;
     noise_init(1234);
     DET_K = w / 7680.0f;
 }
@@ -204,6 +205,7 @@ int st_geometry(int ntri, const float *tri, const float *tnrm, const int *tmat, 
     SCN = st_build(NTRI, TV, NSPH, SPH, PF);
     world_setup(SCN, BMIN, BMAX, CEXT);
     implicit_attach();
+    RD_STALE = 1;
     return st_nodes(SCN);
 }
 
@@ -213,6 +215,7 @@ static int visible_build(const float *tri, const unsigned char *flags);
 // optionally the spheres (same count); ntri = 0 goes back to one world.  Call after st_geometry (and st_implicits).
 // The slab and copy extent cover both worlds.  Returns the number of BVH nodes, or -1 on a count mismatch.
 int st_visible_geometry(int ntri, const float *tri, int nsph, const float *sph) {
+    RD_USER = 1;
     visible_free();
     if (ntri <= 0) return 0;
     if (ntri != NTRI || (nsph > 0 && nsph != NSPH)) return -1;
@@ -460,6 +463,7 @@ void st_water(int on, float y, const float *p) {
     WATER = on;
     WY = y;
     memcpy(WP, p, sizeof(float) * 48);
+    RD_STALE = 1;
 }
 
 // how many lights each shading point samples (0: all); gi, sec: the same for bounce and secondary rays
@@ -495,6 +499,7 @@ void st_warp(float gamma, float dn) {
     WDN = dn > 0 ? dn : D;
     LG_DIRTY = 1;
     CW = 0;
+    RD_STALE = 1;
 }
 
 // the same compression in two worlds: the modelled world real, the visible one compressed (st_visible_geometry)
@@ -511,6 +516,7 @@ void st_cw_shapes(int n, const float *kh) {
     KH = 0;
     NKH = 0;
     if (n <= 0 || !kh) return;
+    RD_USER = 1;
     KH = malloc(sizeof(float) * (size_t)n);
     memcpy(KH, kh, sizeof(float) * (size_t)n);
     NKH = n;
@@ -738,8 +744,10 @@ static void render_pixel_row(RenderBufs *b, int y, int OSX, int OSY, float *rgb,
 // render picture rows [y0, y1): rgb (H*W*3, linear radiance) and separation (H*W) are written for those rows
 // aux (may be 0): per pixel the bounce light (3), its reflectance (3) and the normal (3), for st_denoise
 // stats (may be 0): samples shaded, reused, missed, taken from what other repeats kept
+static void round_auto(void);
 void st_render_aux(int y0, int y1, int OSX, int OSY, float *rgb, float *sep, float *aux, long *stats) {
     ST_SHADED = ST_REUSED = ST_MISS = ST_CACHED = 0;
+    round_auto();
     if (LG_DIRTY) lgrid_build();
     #pragma omp parallel
     {

@@ -11,6 +11,7 @@ Usage: rimport.py <libstracer.so> <mode> <gamma> <W> <out.bin> <models dir> [wat
   mode 0: true stereo (no compression)
   mode 1: compression, the global map alone (every thing scaled as the smooth warp does)
   mode 2: compression + st_round
+  mode 3: nothing set: st_round as it is on by default (no compression)
 """
 import ctypes as C
 import os
@@ -144,13 +145,17 @@ def main():
         wp[27], wp[29:37] = 2, [0.3, 0.5, 0.2, 0.9, 0.9, 0.9, 0.4, 0.3]
         lib.st_water(1, F(0.6 * D - 0.05 * H), fp(wp))
     lib.st_round.restype = C.c_int
-    if mode >= 1:
+    if mode == 3:
+        pass                                                 # st_round by default, at the render
+    elif mode >= 1:
         lib.st_warp_cw(F(gam), F(1.4 * D))                   # the nearest model keeps its place
         rp = np.zeros(16, np.float32)
         rp[0] = 1
         if mode == 1:
             rp[8] = 1e-9                                     # every thing extended: the global map alone
         lib.st_round(fp(rp))
+    else:
+        lib.st_round(None)                                   # true stereo: st_round is on by default
     n = W * H
     rgb, sepb, dep = np.zeros(n * 3, np.float32), np.zeros(n, np.float32), np.zeros(n * 3, np.float32)
     lib.st_set_depthbuf(fp(dep))

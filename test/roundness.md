@@ -96,7 +96,21 @@ gamma 0.45.
 
 ## On any scene: existing scenes and real imports
 
-st_round is meant to be turned on for any scene. It is tested two ways.
+st_round is on by default. A scene whose caller never calls st_round gets it, with the default parameters, at its
+first render, and it is built again after the camera, the geometry, the implicits, the warp or the water change. A
+caller that calls st_round (on or off) or hands over its own visible world (st_visible_geometry, st_cw_shapes) keeps
+its choice; st_round_auto(0) turns the default off and changes nothing else. A scene with nothing compact to round is
+left as it was set. The regression harnesses call st_round_auto(0), so they pin the renderer as before (-DROUND_DEFAULT
+leaves it on).
+
+No thing comes out flatter than it would without st_round: a thing's gain is never below what keeps it as round as the
+global map alone shows it. Without any compression (the import, nothing set, W 480), st_round by default takes the
+models from rho 0.164 to 0.785 (median; geo-mean 0.160 to 0.418): every model up to 0.95 E of separation reaches 0.96
+to 1.00. Those at 0.955 to 0.965 E, next to the eyes' comfort limit (0.97 E), have little room for relief and reach
+0.07 to 0.61, about what they had; compression (st_warp_cw) is what makes room for them. Across the 36 regression scenes with the
+default left on, no scene gains black pixels.
+
+It is tested two ways.
 
 - **The 36 regression scenes** (harness, mharness, xharness), each rendered with st_round on against the same
   two-world global map with every thing kept on it.

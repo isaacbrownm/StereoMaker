@@ -468,6 +468,7 @@ static void implicit_attach(void) {
 // sphi: per sphere (NSPH), its implicit object or -1.  Call after st_geometry.
 void st_implicits(int n, const float *objs, int np, const float *prog, const int *sphi) {
     free(IMPO); free(IMPP); free(SPHI); IMPO = 0; IMPP = 0; SPHI = 0; NIMP = n;
+    RD_STALE = 1;
     NSPHI = 0;
     if (n <= 0) { implicit_attach(); return; }
     IMPO = calloc((size_t)n, sizeof(ImpObj));

@@ -223,8 +223,12 @@ static inline float sep_knee(float s, float smax) {
     return s <= k ? s : k + (s - k) * (smax - k) / (E - k);
 }
 
-// the least gain a rig may be flattened to: one that stands on the ground keeps at least the ground's own
-static inline float rig_floor(const RRig *g) { return g->touch ? g->alg : 1e-3f * g->alg; }
+// the least gain a rig may be flattened to: what keeps it as round as the global map alone shows it (rho goes as
+// alpha Dh(d'_a), so one brought nearer needs more), so no thing comes out flatter than without st_round.  One that
+// stands on the ground stays at its place there and so keeps at least the ground's own gain.
+static inline float rig_floor(const RRig *g) {
+    return g->alg * perceived_d(glob_vis_d(g->da)) / perceived_d(d_at_sep(minf(g->sva, 0.999f * E)));
+}
 
 // Fit a rig into the separation budget [smin, smax].  Where its relief would run past the far limit it moves forward,
 // but only by RD_MOVE of its own visible depth (further, it would leave its place among the other things: its size,
@@ -828,10 +832,37 @@ static void world_rewarp(int back) {
     LG_DIRTY = 1;
 }
 
+static int round_set(const float *p);
+
 // p (RD_NSLOT floats, 0: the default): RD_ON = 1 builds the visible world with a homology per compact thing (call
 // after st_geometry, st_implicits and st_warp_cw / st_warp; the global map, if any, is kept for extended things);
-// RD_ON = 0 goes back to one world.  Returns the number of visible BVH nodes.
+// RD_ON = 0 (or p = 0) goes back to one world.  Returns the number of visible BVH nodes.
+// st_round is on by default: a scene that never calls it gets it, with the default parameters, at each render after
+// anything it builds on changed (round_auto).  Calling it, with RD_ON = 1 or 0, takes that choice for the scene.
 int st_round(const float *p) {
+    RD_USER = 1;
+    return round_set(p);
+}
+
+// st_round by default off (0) or on again (1), changing nothing else: the scene keeps what its caller set
+void st_round_auto(int on) {
+    RD_USER = !on;
+    RD_STALE = 1;
+}
+
+// st_round by default, at a render: built again after the camera, the geometry, the implicits, the warp or the water
+// changed.  A scene with no compact thing (nothing for st_round to round) stays as its caller set it.
+static __attribute__((noinline)) void round_auto(void) {
+    if (RD_USER || !RD_STALE || NPRIM == 0) return;
+    RD_STALE = 0;
+    float p[RD_NSLOT] = {1};
+    round_set(p);
+    int any = 0;
+    for (int q = 0; q < NRH && !any; q++) any = RHA[q] > 0;
+    if (!any) round_set(0);
+}
+
+static int round_set(const float *p) {
     static const float def[RD_NSLOT] = {0, 1.0f, 0.3f, 0.15f, 1.33f, 0.5f, 0.97f, 0.25f, 1.0f, 0.5f};
     for (int i = 0; i < RD_NSLOT; i++) RD[i] = p && p[i] != 0 ? p[i] : def[i];
     visible_free();
@@ -847,7 +878,7 @@ int st_round(const float *p) {
         CW = WG != 1.0f && CW;
         return 0;
     }
-    if (WARP) {
+    if (WARP && RD_UNWARPED != SCN) {               // (taken off once: a later st_warp only sets the map)
         world_rewarp(1);
         RD_UNWARPED = SCN;
     }

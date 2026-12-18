@@ -261,6 +261,7 @@ int main(int argc, char **argv) {
     float *rgb = calloc(np * 3, 4), *sep = calloc(np, 4), *dep = calloc(np * 3, 4);
     st_set_depthbuf(dep);
     long st[4];
+    if (mode == 0) st_round(0);                              // true stereo: st_round (on by default) off
     st_render_aux(0, H, 2, 2, rgb, sep, 0, st);
     fprintf(stderr, "mode %d gamma %.2f W %d: %d triangles, %d spheres, %d objects, nodes %d, shaded %ld reused %ld\n",
             mode, gam, W, NT, NS, NOBJ, nodes, st[0], st[1]);

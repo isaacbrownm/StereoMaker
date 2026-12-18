@@ -33,6 +33,7 @@ void st_implicits(int, const float *, int, const float *, const int *);
 int st_texture_add(int, int, const unsigned char *);
 void st_warp(float, float);
 void st_warp_cw(float, float);
+void st_round_auto(int);
 void st_set_optics(int, float);
 void st_set_percopy(int);
 void st_aa(int);
@@ -207,6 +208,9 @@ int main(int argc, char **argv) {
     if (scene == 9) st_set_optics(1, 1);
 
     float *rgb = calloc(W * H * 3, 4), *sep = calloc(W * H, 4), *aux = calloc(W * H * 9, 4); long st[4];
+#ifndef ROUND_DEFAULT
+    st_round_auto(0);               // pinned as rendered before st_round was on by default (-DROUND_DEFAULT: left on)
+#endif
     st_render_aux(0, H, 2, 2, rgb, sep, aux, st);
     if (scene == 6) st_denoise_twin(W, H, 0, H, rgb, sep, aux, 3, 4, 32, 1, W / 2.0f, 0.75f, 0, 0, 0);
 

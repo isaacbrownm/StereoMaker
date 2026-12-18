@@ -301,6 +301,9 @@ enum {
     RD_MOVE = 9,            // how far a thing may move forward to keep its relief, in its own visible depths
     RD_NSLOT = 16
 };
+// st_round is on by default: a scene whose caller never chose gets it at its next render (round_auto, round.h)
+static int RD_USER;             // the caller chose: st_round, or its own visible world (st_visible_geometry, KH)
+static int RD_STALE = 1;        // what st_round by default builds on changed since it was built
 
 static inline int prim_mat(int p) { return p < NTRI ? TM[p] : SM[p - NTRI]; }
 static inline int prim_obj(int p) { return p < NTRI ? TO[p] : SO[p - NTRI]; }
