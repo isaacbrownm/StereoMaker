@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
         m2[6] = 1; m2[3] = 0; m2[31] = 0; m2[8] = 0.001f;              // the box is glass too: caustics come from triangles
     }
     if (scene == 1) { m2[39] = 0.7f; m2[40] = 0.2f; }                   // the box is a rippled mirror
-    if (scene == 5) { m1[47] = 0.4f; }                                 // sheer fabric (open share)
+    if (scene == 5) { m1[47] = 0.4f; m2[47] = 0.5f; }                 // sheer fabric (open share), the box too
     if (scene >= 8) {
         m2[6] = 3; m2[39] = 0.8f;                                      // the box: a mirror
         m4[6] = 2; m4[11] = 3; m4[12] = 2; m4[13] = 1;                 // the small sphere: an emitter
@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
     if (scene == 5) {                                                  // depth warp in two worlds, presence and tints
         st_warp_cw(0.6f, 0);
         float vt[MAXT * 9];
-        for (int i = 0; i < NT * 9; i += 3) { float k = 0.8f; vt[i] = TRI[i] * k; vt[i + 1] = TRI[i + 1]; vt[i + 2] = TRI[i + 2] * k; }
+        for (int i = 0; i < NT * 9; i += 3) { float k = 0.8f; vt[i] = TRI[i] * k; vt[i + 1] = TRI[i + 1]; vt[i + 2] = TRI[i + 2] * k + 0.2f * TRI[i + 1]; }
         st_visible_geometry(NT, vt, 0, 0);
         uint64_t pres[5] = {~0ull, ~0ull, 0x5555555555555555ull, ~0ull, ~0ull}; unsigned char vary[5] = {0, 0, 1, 0, 0};
         st_set_presence(5, pres, vary);

@@ -200,10 +200,10 @@ void st_highlights(float k) { HL_DISP = k; }
 // ------------------------------------------------------------------------------------------------------------------
 // NORMALS: which way the thing a sample sees faces, on the canonical copy
 
-// the face normal of primitive p at (u, v), canonical point Pc (sph: the spheres the point was found on)
-static V3 face_normal(int p, float u, float v, V3 Pc, const float *sph) {
+// the face normal of primitive p at (u, v), canonical point Pc (tv, sph: the world the point was found in)
+static V3 face_normal(int p, float u, float v, V3 Pc, const float *tv, const float *sph) {
     if (p < NTRI) {
-        const float *T = TV + p * 9;
+        const float *T = tv + p * 9;
         return nrm(cross(V(T[3], T[4], T[5]), V(T[6], T[7], T[8])));
     }
     if (imp_of(p) >= 0) return oct_dec(u, v);
@@ -215,7 +215,7 @@ static V3 samp_point(const Samp *s) { return shear(samp_seen(s)->P, (float)-s->m
 static V3 samp_normal(const Samp *s) {
     if (s->kind == SK_FLOAT) return V(0, -1, 0);
     const PrimPt *h = samp_seen(s);
-    return face_normal(h->prim, h->u, h->v, shear(h->P, (float)-h->copy), SPH);
+    return face_normal(h->prim, h->u, h->v, shear(h->P, (float)-h->copy), TV, SPH);
 }
 // the shading normal a sample sees (smooth across a smooth mesh, split at its creases)
 static V3 samp_snormal(const Samp *s) {
@@ -226,18 +226,17 @@ static V3 samp_snormal(const Samp *s) {
         float u = h->u, v = h->v, w = 1 - u - v;
         return nrm(V(w * N[0] + u * N[3] + v * N[6], w * N[1] + u * N[4] + v * N[7], w * N[2] + u * N[5] + v * N[8]));
     }
-    return face_normal(h->prim, h->u, h->v, shear(h->P, (float)-h->copy), SPH);
+    return face_normal(h->prim, h->u, h->v, shear(h->P, (float)-h->copy), TV, SPH);
 }
 
 // ------------------------------------------------------------------------------------------------------------------
 // WHAT THE EYE SEES at picture point (x, y): the sky, a surface, a floating piece, or what the water or a mirror shows
 // (at the depth of its image)
 
-// a sheer surface met by the eye's ray: the share seen through it, and how far it is
+// a sheer surface met by the eye's ray (in the visible world): the share seen through it, and how far it is
 static void see_sheer(Samp *s, V3 d, const Hit *h) {
     V3 Pc = shear(add(EYEP, mul(d, h->t)), (float)-h->copy);
-    // BUG(next step): a sheer triangle's normal is the modelled one (TV), a sphere's the visible one (SPHV)
-    V3 n = face_normal(h->prim, h->u, h->v, Pc, SPHV ? SPHV : SPH);
+    V3 n = face_normal(h->prim, h->u, h->v, Pc, TVV ? TVV : TV, SPHV ? SPHV : SPH);
     s->al = sheer_open(h->prim, h->u, h->v, dot(shearN(n, (float)h->copy), d));
     s->sheer_t = h->t;
 }
