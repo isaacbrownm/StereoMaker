@@ -4,7 +4,8 @@
 // pattern, and that is stratified.
 //  - emission: every triangle of a caster (glass, polished metal) in copies -K..K of the world gets jittered sun rays
 //    in proportion to the area it shows the sun, each carrying SUN_C * that area / n; a ray counts only if nothing
-//    stands between its point and the sun (so each bit of sunlight is counted once, at the first thing it meets)
+//    stands between its point and the sun (so each bit of sunlight is counted once, at the first thing it meets);
+//    a sphere or implicit caster gets them across a disc facing the sun that covers it, each traced to where it lands
 //  - flight: Fresnel splits deterministically (both branches flown while they carry more than 2%), Beer absorption
 //    inside, one refraction index per photon for dispersive glass (a continuous rainbow)
 //  - stored where it first meets anything that is neither glass nor mirror, within the three middle domains (the
@@ -34,7 +35,7 @@ static inline void ph_cell(const float *p, int *c) {
 
 static inline unsigned ph_hash(int x, int y, int z) { return cell_key(x, y, z) & (PHN - 1); }
 
-static __thread int PH_SRC;            // the triangle emitting on this thread
+static __thread int PH_SRC;            // the primitive emitting on this thread
 
 // Threads append photons in whatever order they run; each photon keeps its emitter so that the map can be put in one
 // fixed order afterwards (ph_sort), and every run sums the same photons in the same order.
@@ -61,9 +62,9 @@ static void ph_store(V3 P, V3 phi, V3 n) {
 
 // the photons in the order of their emitters (stable: one emitter's photons are made in order on one thread)
 static void ph_sort(void) {
-    int *start = (int *)calloc((size_t)NTRI + 1, sizeof(int));
+    int *start = (int *)calloc((size_t)NPRIM + 1, sizeof(int));
     for (int i = 0; i < NPH; i++) start[PH[i].src + 1]++;
-    for (int p = 0; p < NTRI; p++) start[p + 1] += start[p];
+    for (int p = 0; p < NPRIM; p++) start[p + 1] += start[p];
     Photon *srt = (Photon *)malloc((size_t)NPH * sizeof(Photon));
     for (int i = 0; i < NPH; i++) srt[start[PH[i].src]++] = PH[i];
     free(PH);
@@ -199,6 +200,36 @@ static void ph_emit(int prim, int k, V3 a, V3 e1, V3 e2, float hk, V3 st, V3 sb)
     }
 }
 
+// Sphere or implicit prim in copy k: sun rays spaced hk picture pixels across a disc facing the sun that covers it.
+// A sheared copy of a sphere is an ellipsoid, so each ray is traced at it from the sun's side and counts only if this
+// is the first thing it meets there and nothing stands between that point and the sun; the rays that miss carry their
+// share away, so the flux that lands is the sunlight on the shape as it is.
+static void ph_emit_round(int prim, int k, V3 c, float R, float hk, V3 st, V3 sb) {
+    float h = hk * (D + maxf(c.z, 0)) / D, Ap = PI * R * R;
+    int n = (int)ceilf(Ap / (h * h));
+    if (n > 400000) n = 400000;
+    Rng rng = {hash32((uint32_t)prim * 2654435761u ^ (uint32_t)(k + 64) * 0x9e3779b1u)};
+    float o1 = rnd(&rng), o2 = rnd(&rng), o3 = rnd(&rng);
+    V3 flux = mul(SUN_C, Ap / n);
+    float cut = 0.02f * lum(flux);
+    for (int i = 0; i < n; i++) {
+        float u, v;
+        r2(i, o1, o2, &u, &v);
+        float rad = R * sqrtf(u), ang = 2 * PI * v;
+        float q = SUN_TAN * sqrtf(rnd(&rng)), ph = 2 * PI * rnd(&rng);
+        V3 L = nrm(add(SUN_D, add(mul(st, q * cosf(ph)), mul(sb, q * sinf(ph)))));
+        V3 O = add(add(c, mul(SUN_D, 2 * R)), add(mul(st, rad * cosf(ang)), mul(sb, rad * sinf(ang))));
+        Hit hh;
+        if (!trace(SCN, O, mul(L, -1), 0, 4 * R, ST_CLOSEST, &hh) || hh.prim != prim || hh.copy != k) continue;
+        V3 P = add(O, mul(L, -hh.t));
+        if (trace(SCN, add(P, mul(L, eps_at(P))), L, 0, 1e9f, ST_CLOSEST, &hh)) continue;     // in the shade
+        float td = 2 * (i * 0.7548777f + o3 - floorf(i * 0.7548777f + o3)) - 1;
+        Geo g;
+        hit_geo(prim, 0, 0, k, P, &g);
+        ph_interact(&g, mul(L, -1), flux, cut, td, 0, 0);
+    }
+}
+
 // on: build the map (else drop it); rpx: gather radius in picture pixels (0: 2.5); kdisc: photons per gather disc
 // (0: 150); copies: K, the copies -K..K that emit
 void st_caustics(int on, float rpx, float kdisc, int copies) {
@@ -219,6 +250,16 @@ void st_caustics(int on, float rpx, float kdisc, int copies) {
             V3 e1 = V(T[3] + k * A * T[5], T[4], T[5]), e2 = V(T[6] + k * A * T[8], T[7], T[8]);
             ph_emit(p, k, shear(V(T[0], T[1], T[2]), (float)k), e1, e2, hk, st, sb);
         }
+    }
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (int j = 0; j < NSPH; j++) {
+        int p = NTRI + j;
+        if (!caster_kind(MAT + (size_t)SM[j] * MS)) continue;
+        const float *S = SPH + (size_t)j * 4;
+        PH_SRC = p;
+        for (int k = -copies; k <= copies; k++)          // the shear stretches copy k along x by up to sqrt(1 + (kA)^2)
+            ph_emit_round(p, k, shear(V(S[0], S[1], S[2]), (float)k), 1.02f * S[3] * sqrtf(1 + k * A * k * A), hk,
+                          st, sb);
     }
     if (NPH == 0) return;
     ph_sort();
