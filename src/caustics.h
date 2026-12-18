@@ -222,10 +222,11 @@ static void ph_emit_round(int prim, int k, V3 c, float R, float hk, V3 st, V3 sb
         Hit hh;
         if (!trace(SCN, O, mul(L, -1), 0, 4 * R, ST_CLOSEST, &hh) || hh.prim != prim || hh.copy != k) continue;
         V3 P = add(O, mul(L, -hh.t));
+        float hu = hh.u, hv = hh.v;                         // (an implicit's hit carries its normal in u, v)
         if (trace(SCN, add(P, mul(L, eps_at(P))), L, 0, 1e9f, ST_CLOSEST, &hh)) continue;     // in the shade
         float td = 2 * (i * 0.7548777f + o3 - floorf(i * 0.7548777f + o3)) - 1;
         Geo g;
-        hit_geo(prim, 0, 0, k, P, &g);
+        hit_geo(prim, hu, hv, k, P, &g);
         ph_interact(&g, mul(L, -1), flux, cut, td, 0, 0);
     }
 }
