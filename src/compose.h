@@ -67,7 +67,7 @@ static struct {
     float clouds, stars, aurora, milky, mist, haze, exposure;
     int ground, ground_mat;
     int water;
-    float water_y, lilies, ripples;
+    float water_y, lilies, ripples, shore;  // shore: how far the ground reaches when there is water (metres, 0: all)
     V3 water_col;
     Terrain terr[4];
     int nterr;
@@ -469,6 +469,7 @@ static void thing_scale(Thing *t, float k) {
 static float ground_at_bottom(void) {
     float tb = (SC.h - SC.YH) / SC.D, z = 0;                  // the tangent from the horizon down to the last row
     if (SC.ground) z = SC.eye_h / tb;
+    if (SC.water && SC.shore > 0 && z > SC.shore) z = 0;     // the ground ends before the bottom of the picture
     if (SC.water && SC.eye_h - SC.water_y > 0) {
         float zw = (SC.eye_h - SC.water_y) / tb;
         z = z > 0 ? minf(z, zw) : zw;
@@ -769,6 +770,8 @@ static void ground_build(int obj, Mesh *out) {
         terrain_depths(&SC.terr[i], &a, &b);
         d1 = maxf(d1, b);
     }
+    if (SC.water && SC.shore > 0) d1 = minf(d1, SC.s * SC.shore);       // the lake begins where the ground ends
+    if (d1 <= d0) return;
     V3 up[3] = {V(0, -1, 0), V(0, -1, 0), V(0, -1, 0)};
     for (int j = 0; j < NZ; j++) {
         float za = d0 * powf(d1 / d0, (float)j / NZ) - SC.D, zb = d0 * powf(d1 / d0, (float)(j + 1) / NZ) - SC.D;

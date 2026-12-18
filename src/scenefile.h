@@ -417,6 +417,7 @@ static void read_line(Line *L, const char *w) {
         SC.water_y = num(L, "level", 0, -1e3f, 1e3f);
         SC.lilies = num(L, "lilies", 0, 0, 1);
         SC.ripples = num(L, "ripples", 1, 0, 3);
+        SC.shore = num(L, "shore", 0, 0, 1e5f);
         colour(L, "color", &SC.water_col);
         if (SC.water_y >= SC.eye_h) line_error(L, "the water is above the eyes: put it below camera height");
     } else if (!strcmp(w, "mountains") || !strcmp(w, "hills")) read_terrain(L, w[0] == 'h');
@@ -511,6 +512,9 @@ int st_scene_render(const char *path, const char *out, int w, int h, int quality
     if (memchr(text, 0, (size_t)n)) say("error", "%s is not a text file, so nothing in it was read", path);
     else scene_parse(text);
     free(text);
+    if (SC.ground && SC.water && SC.shore <= 0)
+        say("warning", "the ground %s the water: give water shore= (how far the ground reaches), or say ground none",
+            SC.water_y <= 0 ? "hides" : "is under");
     if (w > 0) SC.w = w;
     if (h > 0) SC.h = h;
     if (quality >= 0 && quality <= Q_BEST) SC.quality = quality;
