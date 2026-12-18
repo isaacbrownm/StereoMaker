@@ -276,7 +276,15 @@ static void see_mirror(Samp *s, float x, V3 d, Hit *h) {
 // and an edit that changes a thing's depth changes which copy is in front: the visible world can show a copy whose
 // modelled point lies inside the next one, lit black.  The modelled point lies on the real ray from the eye that copy
 // is seen from (the central eye sheared by the copy); if the thing's own other copy is in front on that ray, that is
-// what the modelled world shows there, and it is what is lit.
+// what the modelled world shows there, and it is what is lit.  So too where a thing under its homology (st_round)
+// sinks its base a little behind the ground in the visible world: the ground seen there lies under the thing in the
+// modelled world, in its shadow, and what is lit is the thing in front of it.
+// does hit g, in front of h on that ray, take its place?  (Out of line: in see_surface it changes how the compiler
+// fuses that function's arithmetic, and every render's last bits.)
+static __attribute__((noinline)) int cw_unbury_takes(const Hit *h, const Hit *g) {
+    if (prim_obj(g->prim) == prim_obj(h->prim)) return !(g->prim == h->prim && g->copy == h->copy);
+    return rh_of(g->prim) && !rh_of(h->prim);
+}
 static V3 cw_unbury(Hit *h, V3 Pm) {
     V3 Ec = shear(EYEP, (float)h->copy);
     V3 dv = sub(Pm, Ec);
@@ -285,17 +293,18 @@ static V3 cw_unbury(Hit *h, V3 Pm) {
     V3 dn = mul(dv, 1.0f / L);
     Hit g;
     if (!trace(SCN, Ec, dn, 0, L * (1 - 1e-4f), ST_CLOSEST, &g)) return Pm;
-    if (prim_obj(g.prim) != prim_obj(h->prim) || (g.prim == h->prim && g.copy == h->copy)) return Pm;
+    if (!cw_unbury_takes(h, &g)) return Pm;
     *h = g;
     return add(Ec, mul(dn, g.t));
 }
 static void see_surface(Samp *s, V3 d, Hit *h) {
     V3 P = add(EYEP, mul(d, h->t));                         // what the eyes see (two worlds: the edited depth)
     V3 Pm = model_point(h->prim, &h->u, &h->v, h->copy, P); // what is lit (two worlds: the modelled point)
+    int ob = prim_obj(h->prim);                             // what the eyes see (cw_unbury may light another)
     if (CW && SCNV) Pm = cw_unbury(h, Pm);
     s->kind = SK_SURF;
     s->hit = prim_pt(h, Pm);
-    s->obj = prim_obj(h->prim);
+    s->obj = ob;
     place_at(s, P);
     // A thing under its own homology (st_round) stands nearer or deeper than the global map puts it, but the fog in
     // front of it is that of its real distance: looked up where the global map puts its modelled point, as it would
