@@ -426,8 +426,11 @@ static int scene_parse(char *text) {
         next = strchr(s, '\n');
         if (next) *next++ = 0;
         lineno++;
-        char *hash = strchr(s, '#');
-        if (hash) *hash = 0;
+        for (char *c = s; *c; c++)              // a comment starts a word: color=#88aaff is a colour
+            if (*c == '#' && (c == s || c[-1] == ' ' || c[-1] == '\t')) {
+                *c = 0;
+                break;
+            }
         Line L;
         memset(&L, 0, sizeof L);
         L.line = lineno;
