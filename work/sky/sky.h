@@ -1,9 +1,9 @@
 // sky.h - the sky: gradient, HDRI panorama, clouds, stars, sky irradiance.
 // Part of stracer.c (a unity build): included in order, never on its own.
 //
-// Radiance by direction (Y is down, so "up" is -Y and a direction's elevation is e = -d.y).  Everything in the sky lies
-// at infinity and is laid out in the copy coordinate u = d.x / (A d.z), periodic per repeat: every repeat shows the same
-// sky, and the sky joins its own copies.
+// Radiance by direction (Y is down, so "up" is -Y and a direction's elevation is e = -d.y).  Everything in the sky
+// lies at infinity and is laid out in the copy coordinate u = d.x / (A d.z), periodic per repeat: every repeat shows
+// the same sky, and the sky joins its own copies.
 
 // ------------------------------------------------------------------------------------------------------------------
 // shared state and small helpers
@@ -15,7 +15,7 @@ static float SKY_SEP = 0;            // per thread: the separation of the sky sa
 // the copy coordinate of a sky direction; on the deck (render.h sets CL_UOVR) the deck point's own
 static inline float sky_u(V3 d) { return CL_UOVR < 1e29f ? CL_UOVR : copyc(d); }
 
-// the cloud deck's height in the pattern's units: a direction at elevation e meets it at ground distance deck_height / e
+// the cloud deck's height in the pattern's units: a direction at elevation e meets it at ground distance (this / e)
 static inline float deck_height(void) { return maxf(SKYP[SKY_DECK_H] > 0 ? SKYP[SKY_DECK_H] : 1.0f, 0.05f); }
 
 // the water's reflectance at cos(incidence) c: Schlick's Fresnel, scaled by the water's reflectance setting
@@ -39,7 +39,7 @@ static int ENV_W, ENV_H;             // its size, pixels
 static unsigned char *ENVPX;         // its pixels, RGBE
 static float ENV_ROT;                // its turn to the right (radians)
 static float ENV_STR = 1;            // its brightness
-static int ENV_BACK = 1;             // it is shown behind the scene (0: the procedural sky is shown, the panorama lights)
+static int ENV_BACK = 1;             // shown as the backdrop (0: the procedural sky is shown, the panorama only lights)
 static float ENV_BLEND = 0.25f;      // the cross-fade across the repeat edges of the visible slice
 static float ENV_DISC;               // the sun disc's brightness added to it
 #define ENV_LW 128
@@ -109,7 +109,7 @@ static V3 env_sky(V3 d, int with_sun) {     // the panorama, with the sun's disc
 // (copy coordinate u, log Z): periodic in u, so the sky joins its own copies.  Cells per repeat double each time Z
 // doubles (two levels blended, as surface detail does), so a cloud keeps its world size: wide and tall overhead, small
 // and flattened toward the horizon, as a real deck in perspective.
-// Types (SKY_CLOUD_TYPE): 1 cumulus (heaped, billowing), 2 stratocumulus (a broken deck of rolls), 3 cirrus (high wisps).
+// Types (SKY_CLOUD_TYPE): 1 cumulus (heaped, billowing), 2 stratocumulus (a broken deck of rolls), 3 cirrus (wisps).
 //
 // CLOUD BODY.  A flat sheet in perspective is squashed by the sine of its elevation: low in the sky - which is all the
 // sky a landscape picture shows - every cloud would be a horizontal dash, and horizontal dashes carry no horizontal
@@ -256,7 +256,9 @@ static inline float cloud_phase(float mu) {
 static inline float sun_up(void) { return sstep(-0.02f, 0.06f, -SUN_D.y); }      // 1 by day, 0 once the sun has set
 
 // the light on a cloud's sunlit side: the sky's lit-cloud colour plus the sun itself
-static inline V3 cloud_sunlit(float sunup) { return add(mul(slot3(SKYP, SKY_CLOUD_LIT), 0.45f), mul(SUN_C, 0.13f * sunup)); }
+static inline V3 cloud_sunlit(float sunup) {
+    return add(mul(slot3(SKYP, SKY_CLOUD_LIT), 0.45f), mul(SUN_C, 0.13f * sunup));
+}
 
 // multiple scattering through optical depth tau, in n octaves: each with weaker extinction (times ka), a smaller share
 // (times kb) and a flatter phase than the last - so clouds glow and never go grey
@@ -339,8 +341,8 @@ static float column_surface(const CloudDeck *k, float u, float a0, float a1, flo
     return a1;
 }
 
-// the path light takes down into the columns, per unit of ground distance: along the sun's heading (sx, sz) and
-// rising toward it, or straight up (after sunset the afterglow lights them from above)
+// the path light takes into the columns: toward the sun along its heading on the ground (sx, sz), rising by `rise` per
+// unit of ground path; or, after sunset (up), straight up, the afterglow lighting them from above
 typedef struct { int up; float sx, sz, rise; } LightPath;
 
 static inline LightPath light_path(int up) {
@@ -349,11 +351,12 @@ static inline LightPath light_path(int up) {
     lp.up = up;
     lp.sx = SUN_D.x / sh;
     lp.sz = SUN_D.z / sh;
-    lp.rise = up ? 1.0f : -SUN_D.y / maxf(sh, 0.05f);
+    lp.rise = -SUN_D.y / maxf(sh, 0.05f);
     return lp;
 }
 
-// optical depth from a point in the columns along the light's path, in 4 growing steps (in cloud sizes)
+// optical depth from a point in the columns along the light's path, in 4 growing steps (in cloud sizes).  The step's
+// slope stays a choice inside the product: precomputed, the compiler fuses the multiply-add and the last bits change.
 static float column_light_depth(const CloudDeck *k, const LightPath *lp, float u, float t, float h, float Hc,
                                 float sigm, float size) {
     float tl = 0, stp = size * 0.08f, ds = 0;
@@ -361,7 +364,7 @@ static float column_light_depth(const CloudDeck *k, const LightPath *lp, float u
         ds += stp;
         float uk = lp->up ? u : u + lp->sx * ds / (A * t);
         float tk = lp->up ? t : t + lp->sz * ds;
-        float hk = h + lp->rise * ds;
+        float hk = h + (lp->up ? 1.0f : lp->rise) * ds;
         tl += sigm * stp * column_occ(k, uk, tk, hk, Hc);
         stp *= 2.0f;
     }
@@ -383,16 +386,15 @@ static void cloud_columns(const CloudDeck *k, float u, float e, float mu, float 
     float Hc = SKYP[SKY_TOWER_H];                          // tower height, in deck heights
     float size = 1.0f / k->R;                              // a cloud's width, in deck heights
     float sigm = k->sigma * 5.0f / size;                   // extinction per deck height of path (~20 across a cloud)
-    LightPath lp = light_path(sun_up() < 0.05f);
     float t0 = Zb, t1 = Zb * (1 + Hc);                     // path along the ray (deck heights): base .. top of the slab
     float dtc = minf(size * 0.05f, (t1 - t0) / 24.0f), dt = dtc;
 
     float sunup = sun_up();
-    int up = sunup < 0.05f;
+    LightPath lp = light_path(sunup < 0.05f);
     V3 shade = slot3(SKYP, SKY_CLOUD_SHADE);
     V3 litc = cloud_sunlit(sunup);
     float ph = cloud_phase(mu);
-    if (up) {                                              // after sunset: lit from above by the afterglow, no lobe
+    if (lp.up) {                                              // after sunset: lit from above by the afterglow, no lobe
         litc = mul(slot3(SKYP, SKY_CLOUD_LIT), 0.6f);
         ph = 1.0f;
     }
@@ -502,7 +504,8 @@ static void cloud_layer(V3 d, float e, float mu, V3 *ccol, float *calpha) {
     float pw = 0.55f + 0.45f * (mu > 0 ? 1.0f : powder);
     V3 litc = cloud_sunlit(sun_up());
     V3 shade = slot3(SKYP, SKY_CLOUD_SHADE);
-    // toward the sun, cores thicker than about one optical depth go dark and thin edges glow (silver linings)
+    // toward the sun, cores thicker than about one optical depth go dark and thin edges glow (silver linings).  The
+    // colour stays one expression: naming its two weights changes which products the compiler fuses.
     float back = sstep(0.55f, 0.95f, mu);
     float core = 1 - back * 0.75f * (1 - expf(-0.6f * maxf(tv - 1.0f, 0.0f)));
     float rim = back * 1.6f * tv * expf(1 - tv) * (1 - den * 0.5f);
@@ -653,7 +656,9 @@ static V3 sky_procedural(V3 d, int with_sun) {
 // the sky by direction, as rays see it
 
 // the sky itself, as if there were no water.  proc: the procedural sky even when a panorama is set.
-static V3 sky_open(V3 d, int with_sun, int proc) { return ENV && !proc ? env_sky(d, with_sun) : sky_procedural(d, with_sun); }
+static V3 sky_open(V3 d, int with_sun, int proc) {
+    return ENV && !proc ? env_sky(d, with_sun) : sky_procedural(d, with_sun);
+}
 
 // the sky in direction d; rays heading down see the water's mirror of it, over the water's body colour.  lr: the
 // low-detail sky, for bounce light and irradiance - the panorama averaged down, or the clouds' mean.

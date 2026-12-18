@@ -429,8 +429,7 @@ static void glass_dispersed(V3 *out, const MatS *m, const GlassHit *s, V3 P, V3 
         IOR_SHIFT = (ch - 1) * 0.5f * m->disp;
         float ior = m->ior + IOR_SHIFT, et = s->entering ? 1.0f / ior : ior, kk = 1 - et * et * (1 - s->ci * s->ci);
         if (kk < 0) continue;
-        V3 tdw = r2w(P, nrm(add(mul(s->I, et), mul(s->n, et * s->ci - sqrtf(kk)))));     // refract_dir, spelled
-                                                                                        // out: see shade_glass
+        V3 tdw = r2w(P, nrm(add(mul(s->I, et), mul(s->n, et * s->ci - sqrtf(kk)))));    // refract_dir, written out
         foot_launch(ft.w, ft.sp);
         Rng r3 = *rng;                                       // every band rolls the same dice
         float tt;
@@ -458,8 +457,10 @@ static void add_sun_glint(V3 *out, V3 P, V3 Pr, V3 n, V3 Vv, float F) {
     }
 }
 
-// BIT-EXACT OUTPUT: GCC fuses multiply-adds (FMA) by how the code around them is laid out.  Inlined into shade(), or
-// with refract_dir in both of its refraction branches, this stage compiles to differently rounded arithmetic.
+// BIT-EXACT OUTPUT: GCC fuses multiply-adds (FMA) according to how the code around them is laid out and inlined, so
+// moving arithmetic into helpers can change the last bits of a render.  So this stage stays out of line (inlined into
+// shade() it compiles differently), its refracted ray stays inline (a helper around real_len changes how GCC inlines
+// real_len everywhere), and only one of its refraction branches calls refract_dir.
 __attribute__((noinline)) static V3 shade_glass(const Geo *g, const MatS *m, V3 N, V3 Ng, V3 Vv, int depth, Rng *rng) {
     V3 P = g->P;
     GlassHit s = glass_meet(mul(Vv, -1), N, Ng, band_ior(m));
@@ -481,8 +482,7 @@ __attribute__((noinline)) static V3 shade_glass(const Geo *g, const MatS *m, V3 
     if (s.k >= 0 && m->disp > 0 && !IOR_SPLIT && depth == 0) {
         glass_dispersed(&out, m, &s, P, Pt, Fc, ft, depth, rng);
     } else if (s.k >= 0) {
-        // the refracted ray, absorbed on its way through when entering.  (Kept here rather than in a helper: a
-        // helper around real_len changes how GCC inlines it everywhere, and with it the rounding of fused multiplies.)
+        // the refracted ray, absorbed on its way through when entering
         V3 tdw = r2w(P, refract_dir(s.I, s.n, s.eta, s.ci, s.k));
         foot_launch(ft.w, ft.sp);
         float tt;
@@ -529,116 +529,10 @@ static inline int bounce_rays(int depth) {
     return depth == 0 ? NS_AO : (depth <= 3 ? 1 : 0);
 }
 
-// sky light and bounce light from ngi paths.  Where shade_gloss traces the shiny lobe itself (gloss_traced), the paths
-// take only the diffuse lobe; on rougher surfaces they take both.  At depth 0 the denoiser's aux is kept.
-static V3 shade_bounce(const MatS *m, V3 P, V3 Po, V3 N, V3 Ng, V3 Vv, int depth, int gloss_traced, int ngi,
-                       Rng *rng) {
-    V3 gi = V(0, 0, 0), galb = V(0, 0, 0);
-    if (ngi > 0) {
-        int maxb = depth == 0 ? GI_BOUNCES : 1;
-        float o1 = rnd(rng), o2 = rnd(rng);
-        for (int i = 0; i < ngi; i++) {
-            float u, v;
-            r2(i, o1, o2, &u, &v);
-            V3 L;
-            V3 wgt = bsdf_sample(m, N, Ng, Vv, !gloss_traced, u, v, (i + rnd(rng)) / ngi, &L);
-            if (lum(wgt) <= 0) continue;
-            gi = add(gi, vm(wgt, gi_path(Po, r2w(P, L), maxb, rng)));
-        }
-        gi = mul(gi, 1.0f / ngi);
-        V3 Fv = F_sch(mat_F0(m), maxf(dot(N, Vv), 1e-3f));
-        galb = add(mat_kd(m, Fv), gloss_traced ? V(0, 0, 0) : Fv);
-    } else {
-        gi = vm(mul(m->alb, 1 - m->metal), mul(sky_irr(N), 0.75f));
-    }
-    if (depth == 0) {
-        AUX_IND = gi;
-        AUX_ALB = galb;
-        AUX_N = N;
-    }
-    return gi;
-}
-
-// the glossy reflection of the surroundings, traced along ng rays from the GGX lobe.
-// A mirror each eye looks into for itself (eyed).  Polished (rough <= 0.05): a true mirror, one ray.  Rougher: the
-// lobe's dice belong to the surface (a cell of the canonical world), not to the pixel, so both eyes meet the same
-// micro-surface and its grain fuses as a finish lying on the metal instead of fighting between the eyes.
-static V3 shade_gloss(const Geo *g, const MatS *m, V3 Po, V3 N, V3 Ng, V3 Vv, float ksgn, int depth, Rng *rng) {
-    V3 P = g->P;
-    int ng = depth == 0 ? NS_GLOSS : 1;
-    V3 t, b;
-    basis(N, &t, &b);
-    float a = maxf(m->rough * m->rough, 0.001f);
-    float o1 = rnd(rng), o2 = rnd(rng);
-    int eyed = OPTICS && OPTW && (depth == 0 || FOOT_SEC) && WL_DICE;
-    int perfect = eyed && m->rough <= 0.05f;
-    if (perfect) {
-        ng = 1;
-    } else if (eyed) {
-        uint32_t hh = hash32(world_cell(g->Pc, P, 2) ^ 0x7f4a7c15u);
-        o1 = (hh & 0xffff) / 65536.0f;
-        o2 = (hash32(hh + 1) & 0xffff) / 65536.0f;
-    }
-    Foot f = foot_here(P, depth);
-    float sp = f.sp + 2 * ksgn * g->curv * f.w / maxf(dot(N, Vv), 0.2f) + 0.5f * a;   // a: the lobe's own width
-    V3 F0 = mat_F0(m);
-    V3 acc = V(0, 0, 0);
-    for (int i = 0; i < ng; i++) {
-        float u, v;
-        r2(i, o1, o2, &u, &v);
-        if (eyed) u = minf(u, 0.96f);                                // no far tail: it only makes fireflies
-        V3 Hh = perfect ? N : ggx_half(N, t, b, a, u, v);
-        V3 rd = refl(mul(Vv, -1), Hh);
-        if (dot(rd, Ng) <= 0) rd = refl(mul(Vv, -1), N);
-        V3 F = F_sch(F0, maxf(dot(Vv, Hh), 0));
-        int keep = SKIP_EMIT_T;
-        SKIP_EMIT_T = m->rough > 0.15f;
-        foot_launch(f.w, sp);
-        V3 L = trace_rad(Po, r2w(P, rd), depth + 1, rng, 0);
-        SKIP_EMIT_T = keep;
-        acc = add(acc, vm(F, clamp_lum(L, 4.0f)));                    // clamp the rare stray highlight
-    }
-    return mul(acc, 1.0f / ng);
-}
-
-// deep in a chain of reflections: the sky alone, in the mirror direction (heading down, half of it hidden)
-static V3 gloss_sky(const MatS *m, V3 N, V3 Vv) {
-    float fspec = m->f0 + (1 - m->f0) * powf(1 - maxf(dot(N, Vv), 0), 5);
-    V3 rd = refl(mul(Vv, -1), N);
-    V3 L = sky_dir(rd, 0);
-    float occl = 0.5f + 0.5f * clampf(-rd.y * 3, 0, 1);
-    V3 F = F_sch(mat_F0(m), maxf(dot(N, Vv), 0));
-    return mul(vm(F, L), (1 - m->rough) * 0.6f * occl * (m->metal > 0.5f ? 1 : fspec * 4));
-}
-
-// an ordinary surface: direct light (and glitter), light focused by glass and mirrors, sky and bounce light, and the
-// glossy reflection
-static V3 shade_opaque(const Geo *g, MatS *m, V3 N, V3 Ng, V3 Ngw, V3 Vv, V3 Vw, float ksgn, int depth, Rng *rng) {
-    V3 P = g->P;
-    if (m->film > 0) film_tint(m, N, Vv);
-    int ns_sun = depth == 0 ? NS_SUN : (depth == 1 ? 3 : 1);
-    int ns_l = depth == 0 ? NS_LIGHT : 1;
-    V3 col;
-    if (depth == 0) {
-        Highlight hl = { V(0, 0, 0), V(0, 0, 0), V(0, 0, 0) };
-        col = direct_light(m, P, N, Ng, Ngw, Vv, Vw, ns_sun, ns_l, -1, &hl, rng);
-        if (m->glit > 0) col = add(col, glitter(g, m, N, Vv, &hl));
-        rec_highlight(m, &hl);
-    } else {
-        col = direct_light(m, P, N, Ng, Ngw, Vv, Vw, ns_sun, ns_l, SEC_LBUDGET, 0, rng);
-    }
-    V3 Po = add(P, mul(Ngw, eps_at(P)));
-    if (NPH > 0 && m->metal < 0.99f) col = add(col, vm(mul(mul(m->alb, 1 - m->metal), 1.0f / PI), caustic_E(P, Ng)));
-    int gloss_traced = m->rough < 0.35f && depth < 3;
-    int ngi = bounce_rays(depth);
-    col = add(col, shade_bounce(m, P, Po, N, Ng, Vv, depth, gloss_traced, ngi, rng));
-    if (gloss_traced) col = add(col, shade_gloss(g, m, Po, N, Ng, Vv, ksgn, depth, rng));
-    else if (ngi == 0) col = add(col, gloss_sky(m, N, Vv));
-    return add(col, m->emis);
-}
-
 // full shading of a point (depth 0 = seen directly; deeper = seen in a reflection / through glass / as bounce light).
-// Vv: the real direction toward the viewer (see DEPTH COMPRESSION)
+// Vv: the real direction toward the viewer (see DEPTH COMPRESSION).
+// An opaque surface's stages stay inline here: split into functions, they compile to differently rounded arithmetic
+// (see BIT-EXACT OUTPUT at shade_glass).
 static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng) {
     V3 P = g->P, Vw = r2w(P, Vv);
     MatS m;
@@ -657,8 +551,104 @@ static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng) {
     if (m.type == MT_GLASS) return shade_glass(g, &m, N, Ng, Vv, depth, rng);
     float ksgn = dot(Ng, Vv) < 0 ? -1.0f : 1.0f;            // seen from behind, a convex face is a concave mirror
     face_viewer(&N, &Ng, &Ngw, Vv, Vw);
+    float e = eps_at(P);
     if (m.type == MT_MIRROR) return shade_mirror_mat(g, &m, N, Ngw, Vv, ksgn, depth, rng);
-    return shade_opaque(g, &m, N, Ng, Ngw, Vv, Vw, ksgn, depth, rng);
+    if (m.film > 0) film_tint(&m, N, Vv);
+
+    // direct light, and glitter (which needs to know where the highlights come from)
+    int ns_sun = depth == 0 ? NS_SUN : (depth == 1 ? 3 : 1);
+    int ns_l = depth == 0 ? NS_LIGHT : 1;
+    Highlight hl = { V(0, 0, 0), V(0, 0, 0), V(0, 0, 0) };
+    V3 col = depth == 0 ? direct_light(&m, P, N, Ng, Ngw, Vv, Vw, ns_sun, ns_l, -1, &hl, rng)
+                        : direct_light(&m, P, N, Ng, Ngw, Vv, Vw, ns_sun, ns_l, SEC_LBUDGET, 0, rng);
+    if (m.glit > 0 && depth == 0) col = add(col, glitter(g, &m, N, Vv, &hl));
+    if (depth == 0) rec_highlight(&m, &hl);
+
+    // light focused by glass and mirrors
+    V3 Po = add(P, mul(Ngw, e));
+    V3 kd = mul(m.alb, 1 - m.metal);
+    if (NPH > 0 && m.metal < 0.99f) col = add(col, vm(mul(kd, 1.0f / PI), caustic_E(P, Ng)));
+
+    // sky light and bounce light, path traced.  Where the glossy reflection below traces the shiny lobe itself, the
+    // paths take only the diffuse lobe; on rougher surfaces they take both.  With no paths: the sky's light alone.
+    int gloss_traced = m.rough < 0.35f && depth < 3;
+    int ngi = bounce_rays(depth);
+    int maxb = depth == 0 ? GI_BOUNCES : 1;
+    V3 gi = V(0, 0, 0), galb = V(0, 0, 0);
+    if (ngi > 0) {
+        float o1 = rnd(rng), o2 = rnd(rng);
+        for (int i = 0; i < ngi; i++) {
+            float u, v;
+            r2(i, o1, o2, &u, &v);
+            V3 L;
+            V3 wgt = bsdf_sample(&m, N, Ng, Vv, !gloss_traced, u, v, (i + rnd(rng)) / ngi, &L);
+            if (lum(wgt) <= 0) continue;
+            gi = add(gi, vm(wgt, gi_path(Po, r2w(P, L), maxb, rng)));
+        }
+        gi = mul(gi, 1.0f / ngi);
+        V3 Fv = F_sch(mat_F0(&m), maxf(dot(N, Vv), 1e-3f));
+        galb = add(mat_kd(&m, Fv), gloss_traced ? V(0, 0, 0) : Fv);
+    } else {
+        gi = vm(kd, mul(sky_irr(N), 0.75f));
+    }
+    col = add(col, gi);
+    if (depth == 0) {
+        AUX_IND = gi;
+        AUX_ALB = galb;
+        AUX_N = N;
+    }
+
+    // the glossy reflection of the surroundings: traced through the GGX lobe or, deep in a chain of reflections, the
+    // sky alone in the mirror direction
+    float fspec = m.f0 + (1 - m.f0) * powf(1 - maxf(dot(N, Vv), 0), 5);
+    V3 F0 = mat_F0(&m);
+    if (gloss_traced) {
+        // A mirror each eye looks into for itself (eyed).  Polished (rough <= 0.05): a true mirror, one ray.  Rougher:
+        // the lobe's dice belong to the surface (a cell of the canonical world), not to the pixel, so both eyes meet
+        // the same micro-surface and its grain fuses as a finish lying on the metal instead of fighting between eyes.
+        int ng = depth == 0 ? NS_GLOSS : 1;
+        V3 acc = V(0, 0, 0);
+        V3 t, b;
+        basis(N, &t, &b);
+        float a = maxf(m.rough * m.rough, 0.001f);
+        float o1 = rnd(rng), o2 = rnd(rng);
+        int eyed = OPTICS && OPTW && (depth > 0 ? FOOT_SEC : 1) && WL_DICE;
+        int perfect = eyed && m.rough <= 0.05f;
+        if (perfect) {
+            ng = 1;
+        } else if (eyed) {
+            uint32_t hh = hash32(world_cell(g->Pc, P, 2) ^ 0x7f4a7c15u);
+            o1 = (hh & 0xffff) / 65536.0f;
+            o2 = (hash32(hh + 1) & 0xffff) / 65536.0f;
+        }
+        for (int i = 0; i < ng; i++) {
+            float u, v;
+            r2(i, o1, o2, &u, &v);
+            if (eyed) u = minf(u, 0.96f);                                // no far tail: it only makes fireflies
+            // the half vector: ggx_half, spelled out (see BIT-EXACT OUTPUT)
+            float ct = sqrtf((1 - u) / (1 + (a * a - 1) * u)), stt = sqrtf(maxf(0, 1 - ct * ct)), ph = 2 * PI * v;
+            V3 Hh = add(add(mul(t, stt * cosf(ph)), mul(b, stt * sinf(ph))), mul(N, ct));
+            if (perfect) Hh = N;
+            V3 rd = refl(mul(Vv, -1), Hh);
+            if (dot(rd, Ng) <= 0) rd = refl(mul(Vv, -1), N);
+            V3 F = F_sch(F0, maxf(dot(Vv, Hh), 0));
+            int keep = SKIP_EMIT_T;
+            SKIP_EMIT_T = m.rough > 0.15f;
+            Foot f = foot_here(P, depth);
+            foot_launch(f.w, f.sp + 2 * ksgn * g->curv * f.w / maxf(dot(N, Vv), 0.2f) + 0.5f * a);    // a: lobe width
+            V3 L = trace_rad(Po, r2w(P, rd), depth + 1, rng, 0);
+            SKIP_EMIT_T = keep;
+            acc = add(acc, vm(F, clamp_lum(L, 4.0f)));                   // clamp the rare stray highlight
+        }
+        col = add(col, mul(acc, 1.0f / ng));
+    } else if (ngi == 0) {
+        V3 rd = refl(mul(Vv, -1), N);
+        V3 L = sky_dir(rd, 0);
+        float occl = 0.5f + 0.5f * clampf(-rd.y * 3, 0, 1);         // heading down: half of it hidden
+        col = add(col, mul(vm(F_sch(F0, maxf(dot(N, Vv), 0)), L),
+                           (1 - m.rough) * 0.6f * occl * (m.metal > 0.5f ? 1 : fspec * 4)));
+    }
+    return add(col, m.emis);
 }
 
 // ------------------------------------------------------------------------------------------------------------------
