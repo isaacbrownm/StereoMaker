@@ -2,7 +2,7 @@
 # compare.sh <ref dir> <new dir>: bit-for-bit comparison of every scene, plus the exported symbol list.
 # For scenes that differ, the largest difference and the PSNR of the colour buffer are printed.
 R=$1; N=$2; fail=0
-for f in "$R"/scene*.bin "$R"/xscene*.bin; do
+for f in "$R"/scene*.bin "$R"/xscene*.bin "$R"/mscene*.bin; do
     b=$(basename "$f")
     if cmp -s "$f" "$N/$b"; then echo "$b identical"
     else
