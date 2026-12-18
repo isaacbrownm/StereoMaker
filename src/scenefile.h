@@ -191,14 +191,14 @@ static V3 size3(Line *L, const char *k, V3 def) {
     return def;
 }
 
-static const char *FRACTALS[] = {"bulb", "box", "menger", "julia", "kifs"};
+// a line left out whole: its keys are not reported one by one
+static void line_skip(Line *L) {
+    for (int i = 0; i < L->n; i++) L->used[i] = 1;
+}
 
-// one thing: a shape, a model or a lamp
-static void read_thing(Line *L, int kind, const char *word) {
-    const char *nm = arg(L, "name");
-    char name[64];
-    snprintf(name, sizeof name, "%s", nm ? nm : word);
-    const char *fs = arg(L, "fit");
+// what every shape and model takes: name=, fit=, at=, turn=, tilt=, roll=.  Returns the new thing (-1: none).
+static int thing_open(Line *L, int kind, const char *name, float *R) {
+    const char *nm = arg(L, "name"), *fs = arg(L, "fit");
     int fit = FIT_SHRINK;
     if (fs) {
         fit = -1;
@@ -209,15 +209,26 @@ static void read_thing(Line *L, int kind, const char *word) {
         }
     }
     V3 base = place(L);
-    float R[9];
     rot_make(num(L, "turn", 0, -360, 360), num(L, "tilt", 0, -360, 360), num(L, "roll", 0, -360, 360), R);
-    int id = thing_begin(name, kind, fit, L->line);
+    int id = thing_begin(nm ? nm : name, kind, fit, L->line);
     if (id < 0) {
         line_error(L, "more than %d things: the rest are left out", MAX_THINGS);
-        return;
+        line_skip(L);
+        return -1;
     }
     SC.th[id].base = base;
-    int join = fit == FIT_JOIN;
+    return id;
+}
+
+static const char *FRACTALS[] = {"bulb", "box", "menger", "julia", "kifs"};
+
+// one shape
+static void read_thing(Line *L, int kind, const char *word) {
+    float R[9];
+    int id = thing_open(L, kind, word, R);
+    if (id < 0) return;
+    V3 base = SC.th[id].base;
+    int join = SC.th[id].fit == FIT_JOIN;
     V3 size = V(1, 1, 1);
     int sub = 0;
     float bumps = 0;
@@ -270,26 +281,25 @@ static void read_thing(Line *L, int kind, const char *word) {
 }
 
 static void read_model(Line *L) {
-    const char *file = arg(L, "file"), *nm = arg(L, "name");
+    const char *file = arg(L, "file");
     if (!file) {
         line_error(L, "a model needs file=name.glb (or .gltf, .obj)");
+        line_skip(L);
         return;
     }
-    char name[64];
-    snprintf(name, sizeof name, "%s", nm ? nm : file);
-    const char *fs = arg(L, "fit");
-    int fit = fs && !strcmp(fs, "keep") ? FIT_KEEP : fs && !strcmp(fs, "join") ? FIT_JOIN : FIT_SHRINK;
-    V3 base = place(L);
+    char name[64];                                // its name, unless given: the file's, without folder or ending
+    const char *slash = strrchr(file, '/');
+    snprintf(name, sizeof name, "%s", slash ? slash + 1 : file);
+    char *dot = strrchr(name, '.');
+    if (dot && dot != name) *dot = 0;
     float R[9];
-    rot_make(num(L, "turn", 0, -360, 360), num(L, "tilt", 0, -360, 360), num(L, "roll", 0, -360, 360), R);
+    int id = thing_open(L, K_MODEL, name, R);
+    if (id < 0) return;
     float size = num(L, "size", 0, 0, 1e5f), scale = num(L, "scale", 0, 0, 1e5f);
     // material= or color= replaces what the model brings
     int over = arg(L, "material") || arg(L, "color") || arg(L, "colour") ? material(L, "plastic", 0, 0) : -1;
-    int id = thing_begin(name, K_MODEL, fit, L->line);
-    if (id < 0) return;
-    SC.th[id].base = base;
     char err[300] = "";
-    if (!import_model(file, id, size, scale, R, base, over, err)) line_error(L, "%s", err);
+    if (!import_model(file, id, size, scale, R, SC.th[id].base, over, err)) line_error(L, "%s", err);
     else if (*err) say("note", "line %d: %s", L->line, err);
     thing_end(id);
 }
@@ -303,6 +313,7 @@ static void read_lamp(Line *L) {
     if (p.y == 0) p.y = r;                        // a lamp with no height sits on the ground
     if (SC.nlamp >= 64) {
         line_error(L, "more than 64 lamps: the rest are left out");
+        line_skip(L);
         return;
     }
     MLamp *l = &SC.lamp[SC.nlamp++];
@@ -331,6 +342,7 @@ static void read_lamp(Line *L) {
 static void read_terrain(Line *L, int kind) {
     if (SC.nterr >= 4) {
         line_error(L, "at most four ranges of mountains or hills");
+        line_skip(L);
         return;
     }
     Terrain *t = &SC.terr[SC.nterr++];
@@ -420,7 +432,7 @@ static void read_line(Line *L, const char *w) {
         const char *near = nearest_word(w, WORDS, NWORDS, sizeof WORDS[0]);
         line_error(L, "'%s' is not a word a scene knows%s%s%s", w, *near ? " (did you mean " : "", near,
                    *near ? "?)" : "");
-        for (int i = 0; i < L->n; i++) L->used[i] = 1;
+        line_skip(L);
     }
 }
 
