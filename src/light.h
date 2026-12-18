@@ -199,16 +199,16 @@ static V3 trace_rad(V3 o, V3 d, int depth, Rng *rng, float *tout) {
     float tw = 1e30f;
     int fon = FOOT_ON && NEXT_ON; float f0 = NEXT_F0, sp = NEXT_SP; NEXT_ON = 0;
     if (WATER) {
-        if (o.y > WY + 0.5f) { if (tout) *tout = 1e30f; return mul(V(WP[9], WP[10], WP[11]), lum(sky_irr(V(0, -1, 0))) * 0.5f); }
+        if (o.y > WY + 0.5f) { if (tout) *tout = 1e30f; return mul(slot3(WP, WAT_BODY), lum(sky_irr(V(0, -1, 0))) * 0.5f); }
         if (d.y > 1e-6f) tw = (WY - o.y) / d.y;
     }
-    if (vf ? eye_trace(o, d, 0, minf(1e9f, tw), 0, &h) : world_trace(o, d, 0, minf(1e9f, tw), 0, &h)) {
+    if (vf ? eye_trace(o, d, 0, minf(1e9f, tw), ST_CLOSEST, &h) : world_trace(o, d, 0, minf(1e9f, tw), ST_CLOSEST, &h)) {
         if (tout) *tout = h.t;
         Geo g; V3 P = add(o, mul(d, h.t));
         V3 Vin = vf ? (kh_of(h.prim) > 0 ? mul(d, -1) : cw_dir_real(P, mul(d, -1))) : w2r(P, mul(d, -1));
         if (vf) P = model_point(h.prim, &h.u, &h.v, h.copy, P);    // lit as the modelled point it shows
         hit_geo(h.prim, h.u, h.v, h.copy, P, &g);
-        if (SKIP_EMIT_T && (int)MAT[g.mat * MS + 6] == 2) return V(0, 0, 0);
+        if (SKIP_EMIT_T && (int)MAT[g.mat * MS + MAT_TYPE] == MT_EMIT) return V(0, 0, 0);
         int keep = SKIP_EMIT_T; SKIP_EMIT_T = 0;
         float kf = FOOT_W, ks = CUR_SP; int kon = FOOT_SEC;
         Rng wl;

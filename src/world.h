@@ -7,27 +7,25 @@
 // patch of light per repeat gives that reflex something to pull on at every depth (tools/lock_sim.py measures it).
 // The pattern lives in the repeat's own coordinates: u = copy coordinate (period 1), slanted with height along the
 // sun's direction as a cast shadow is, and ln z / A in depth (a cell is as deep as the repeat is wide there, at any
-// distance).  DAPPLE: 0 depth of the shade (0 off .. 1 black), 1 patches per repeat, 2 edge softness, 3 share of the
-// world in light, 4 seed, 5 x slant per unit of height, 6 depth scale.
-static float DAPPLE[8];
+// distance).  DAPPLE: the DAP_ slots in scene.h.
 void st_dapple(const float *p) { memcpy(DAPPLE, p, sizeof(DAPPLE)); }
 static float dapple_at(V3 P) {
-    if (DAPPLE[0] <= 0) return 1.0f;
+    if (DAPPLE[DAP_DEPTH] <= 0) return 1.0f;
     float z = maxf(P.z, 1.0f);
-    int n = DAPPLE[1] < 1 ? 1 : (int)(DAPPLE[1] + 0.5f);
-    float u = (P.x - DAPPLE[5] * P.y) / (A * z);
-    float w = logf(z) / A * DAPPLE[6];
+    int n = DAPPLE[DAP_CELLS] < 1 ? 1 : (int)(DAPPLE[DAP_CELLS] + 0.5f);
+    float u = (P.x - DAPPLE[DAP_SLANT] * P.y) / (A * z);
+    float w = logf(z) / A * DAPPLE[DAP_ZSCALE];
     // streets of light running into the picture, one per repeat, wandering and breaking up as cloud shadows do (a
     // checker of patches was tried: its rows cancel each other for the reflex; a regular meander reads as a pattern)
-    float sd = DAPPLE[4] * 17.13f;
+    float sd = DAPPLE[DAP_SEED] * 17.13f;
     float mnd = 0.55f * noise3p(0.5f, 0.31f * w, sd, 0) + 0.25f * noise3p(0.5f, 0.83f * w, sd + 31.7f, 0);      // the street wanders
     float wob = 0.22f * noise3p(2 * n * u, 0.9f * w, sd + 77.1f, 2 * n);                                       // its edges are ragged
     float q = cosf(2 * PI * (n * u - mnd - wob));
     float gap = noise3p(2 * n * u, 0.42f * w, sd + 130.3f, 2 * n);                                              // and it breaks up
     float f = 0.5f + 0.5f * q * (0.55f + 0.45f * sstep(-0.25f, 0.15f, gap)) + 0.18f * gap;
-    float th = 0.5f + 0.5f * cosf(PI * clampf(DAPPLE[3], 0.02f, 0.98f));        // the level a share DAPPLE[3] lies above (about)
-    float lit = sstep(th - DAPPLE[2], th + DAPPLE[2], f);
-    return 1.0f - DAPPLE[0] * (1.0f - lit);
+    float th = 0.5f + 0.5f * cosf(PI * clampf(DAPPLE[DAP_LIT], 0.02f, 0.98f));        // the level a share DAP_LIT lies above (about)
+    float lit = sstep(th - DAPPLE[DAP_SOFT], th + DAPPLE[DAP_SOFT], f);
+    return 1.0f - DAPPLE[DAP_DEPTH] * (1.0f - lit);
 }
 static inline V3 shearN(V3 n, float k) { return nrm(V(n.x, n.y, n.z - k * A * n.x)); }
 static inline float projx(V3 p) { return XC + p.x * D / (D + p.z); }
@@ -147,7 +145,7 @@ static inline int xnan(float f) { union { float f; uint32_t u; } q = {f}; return
 static __thread int SHEER_HIT;          // 1 while the eye's own ray is traced: a sheer surface is met as a surface
 static float tex_cover(int p, float u, float v) {      // sheer: 0..1 thread from the texture's alpha (0: no alpha)
     if (p >= NTRI) return 0;
-    int ti = (int)MAT[TM[p] * MS + 31] - 1; if (ti < 0 || ti >= NTEX) return 0;
+    int ti = (int)MAT[TM[p] * MS + MAT_IMG_COL] - 1; if (ti < 0 || ti >= NTEX) return 0;
     const Tex *T = &TEXS[ti];
     if (T->aopaque) return 0;
     float uv[2]; tri_uv(p, u, v, uv);
@@ -158,12 +156,12 @@ static float tex_cover(int p, float u, float v) {      // sheer: 0..1 thread fro
     return ((Al[(size_t)ya * T->aw + xa] * (1 - tx) + Al[(size_t)ya * T->aw + xb] * tx) * (1 - ty) +
             (Al[(size_t)yb * T->aw + xa] * (1 - tx) + Al[(size_t)yb * T->aw + xb] * tx) * ty) / 255.0f;
 }
-static inline float mat_sheer(int p) { int mi = p < NTRI ? TM[p] : SM[p - NTRI]; return MAT ? MAT[(size_t)mi * MS + 47] : 0; }
+static inline float mat_sheer(int p) { int mi = prim_mat(p); return MAT ? MAT[(size_t)mi * MS + MAT_SHEER] : 0; }
 // v29 PHANTOM: a surface only the eye rays meet (no shadow, reflection, bounce or light ray does), shaded as what lies
 // behind it on the central repeat's line of sight - so it is not in the flat picture, only in its repeat (see eye_sample_from)
 static int PHANTOM;                     // some material is a phantom
 static __thread int PH_EYE;             // 1 while the eye's own first ray is traced: a phantom is met as a surface
-static inline float mat_phantom(int p) { int mi = p < NTRI ? TM[p] : SM[p - NTRI]; return MAT ? MAT[(size_t)mi * MS + 48] : 0; }
+static inline float mat_phantom(int p) { int mi = prim_mat(p); return MAT ? MAT[(size_t)mi * MS + MAT_PHANTOM] : 0; }
 // the share of light that passes a sheer surface at this point (0: none, or not sheer); cosv: cosine of the ray to it
 static float sheer_open(int p, float u, float v, float cosv) {
     float sh = mat_sheer(p); if (sh <= 0) return 0;
@@ -174,7 +172,7 @@ static float sheer_open(int p, float u, float v, float cosv) {
 }
 static int alpha_cut(int p, float u, float v) {        // 1: this point of the triangle is cut out
     if (p >= NTRI) return 0;
-    int ti = (int)MAT[TM[p] * MS + 31] - 1; if (ti < 0 || ti >= NTEX) return 0;
+    int ti = (int)MAT[TM[p] * MS + MAT_IMG_COL] - 1; if (ti < 0 || ti >= NTEX) return 0;
     const Tex *T = &TEXS[ti];
     if (T->aopaque) return 0;
     float uv[2]; tri_uv(p, u, v, uv);
@@ -185,7 +183,7 @@ static int alpha_cut(int p, float u, float v) {        // 1: this point of the t
     const unsigned char *A = T->alpha;
     float a = (A[(size_t)ya * T->aw + xa] * (1 - tx) + A[(size_t)ya * T->aw + xb] * tx) * (1 - ty) +
               (A[(size_t)yb * T->aw + xa] * (1 - tx) + A[(size_t)yb * T->aw + xb] * tx) * ty;
-    float cut = MAT[TM[p] * MS + 36]; return a < 255.0f * (cut > 0 ? cut : 0.5f);
+    float cut = MAT[TM[p] * MS + MAT_ALPHA_CUT]; return a < 255.0f * (cut > 0 ? cut : 0.5f);
 }
 
 typedef struct { float t, u, v; int prim, copy; } Hit;
@@ -240,18 +238,18 @@ static inline float pic_u(V3 Pw) { return projx(Pw) / (float)W; }     // where a
 static int engine_filter(void *user, int p, float t, float u, float v, const float o[3], const float d[3]) {
     (void)user;
     unsigned char f = PF[p];
-    if (f & 32) {
-        int ob = p < NTRI ? TO[p] : SO[p - NTRI]; int cp = st_current_copy() + VOFF;
+    if (f & ST_F_VARY) {
+        int ob = prim_obj(p); int cp = st_current_copy() + VOFF;
         if (!present(ob, cp)) return 1;
-        int di = mat_drift(p < NTRI ? TM[p] : SM[p - NTRI]);
+        int di = mat_drift(prim_mat(p));
         if (di >= 0) {                                 // dissolve: each card (two triangles) has its own threshold
             V3 q = V(o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t);
             float dr[DCH]; drift_at(di, pic_u(shear(q, (float)cp)), dr);
             if (dr[4] < 0.999f && (hash32((uint32_t)(p >> 1) * 747796405u + 2891336453u) >> 8) * (1.0f / 16777216.0f) >= dr[4]) return 1;
         }
     }
-    if (f & 16) { float qx = o[0] + d[0] * t, qz = o[2] + d[2] * t, cq = qx / (A * maxf(qz, 1e-3f)); if (cq < -0.5f || cq >= 0.5f) return 1; }
-    if (f & 8) {
+    if (f & ST_F_CLIP) { float qx = o[0] + d[0] * t, qz = o[2] + d[2] * t, cq = qx / (A * maxf(qz, 1e-3f)); if (cq < -0.5f || cq >= 0.5f) return 1; }
+    if (f & ST_F_ALPHA) {
         if (PHANTOM && mat_phantom(p) > 0) return !PH_EYE;
         if (mat_sheer(p) > 0) {
             if (SHEER_HIT) return sheer_open(p, u, v, 1) >= 0.999f;

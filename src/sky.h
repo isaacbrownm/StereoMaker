@@ -43,10 +43,10 @@ static float CL_UOVR = 1e30f, SKY_SEP = 0;    // per-thread: a cloud deck point'
 // panorama averaged down (bounce light, irradiance)
 static V3 sky_dirx(V3 d, int with_sun, int proc, int lr) {
     if (WATER && d.y > 0) {
-        float c = d.y, F = clampf((WP[5] + (1 - WP[5]) * powf(1 - c, 5)) * WP[4], 0, 1);
+        float c = d.y, F = clampf((WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - c, 5)) * WP[WAT_REFL], 0, 1);
         V3 dr = V(d.x, -d.y, d.z);
         V3 r = (ENV && lr && !proc) ? env_lr(dr) : sky_dir0x(dr, 0, proc);
-        return add(mul(vm(r, V(WP[6], WP[7], WP[8])), F), mul(V(WP[9], WP[10], WP[11]), (1 - F) * 0.6f));
+        return add(mul(vm(r, slot3(WP, WAT_TINT)), F), mul(slot3(WP, WAT_BODY), (1 - F) * 0.6f));
     }
     if (ENV && lr && !proc) return env_lr(d);
     if (lr) { SKY_LITE = 1; V3 r = sky_dir0x(d, with_sun, proc); SKY_LITE = 0; return r; }
@@ -62,7 +62,7 @@ static V3 sky_dir(V3 d, int with_sun) { return sky_dirx(d, with_sun, 0, 0); }
 // lobe (silver linings toward the sun), self-shadowing along the layer toward the sun (dark cores, lit edges), the
 // "powder" darkening of thin edges facing away from the sun, multiple scattering in octaves, sky light from above and
 // the afterglow from below at dusk, and aerial perspective (far clouds fade into the horizon haze).
-// type (SKYP[47]): 1 cumulus (heaped, billowing), 2 stratocumulus (a broken deck of rolls), 3 cirrus (high wisps)
+// type (SKY_CLOUD_TYPE): 1 cumulus (heaped, billowing), 2 stratocumulus (a broken deck of rolls), 3 cirrus (high wisps)
 
 // periodic cellular noise (F1, about 0..1), period px in x: the billows of a cloud deck that joins its own copies
 static float worley2p(float x, float y, int px, float seed) {
@@ -93,12 +93,12 @@ static float cloud_dens(float u, float Zh, int type, float seed, float R, float 
     int k = (int)floorf(L); float fr = L - k; fr = fr * fr * (3 - 2 * fr);
     float out = 0, Zq = Zh;
     if (CL_ASPECT > 0 && !CL_FLAT) {
-        float Za = maxf(SKYP[48] > 0 ? SKYP[48] : 1.0f, 0.05f) / CL_ASPECT;
+        float Za = maxf(SKYP[SKY_DECK_H] > 0 ? SKYP[SKY_DECK_H] : 1.0f, 0.05f) / CL_ASPECT;
         if (Zh > Za) Zq = Za * (1 + logf(Zh / Za));
     }
     // a cell's smaller side on the picture, pixels: its width, times the squash of its height (the sheet's own
     // perspective, sin of the elevation, or the cloud body's aspect where that holds it up)
-    float hsq = maxf(SKYP[48] > 0 ? SKYP[48] : 1.0f, 0.05f) / maxf(Zh, 1e-3f);
+    float hsq = maxf(SKYP[SKY_DECK_H] > 0 ? SKYP[SKY_DECK_H] : 1.0f, 0.05f) / maxf(Zh, 1e-3f);
     if (CL_FLAT) hsq = 1; else if (CL_ASPECT > 0 && hsq < CL_ASPECT) hsq = CL_ASPECT;
     if (hsq > 1) hsq = 1;
     for (int j = 0; j < 2; j++) {
@@ -161,7 +161,7 @@ static inline float sclouds_occ(float u, float t, float h, int type, float seed,
 }
 static void cloud_columns(float u, float e, float mu, float Zb, float R, float cov, float soft, float seed, int type,
                           float sig, V3 *ccol, float *calpha) {
-    float Hc = SKYP[63];                                   // tower height, in deck heights
+    float Hc = SKYP[SKY_TOWER_H];                                   // tower height, in deck heights
     float size = 1.0f / R;                                 // a cloud's width, in deck heights
     float sigm = sig * 5.0f / size;                        // extinction per deck height of path (~20 across a cloud)
     float sun_e = -SUN_D.y, sh = sqrtf(maxf(SUN_D.x * SUN_D.x + SUN_D.z * SUN_D.z, 1e-8f));
@@ -173,7 +173,7 @@ static void cloud_columns(float u, float e, float mu, float Zb, float R, float c
     uint32_t hj = hash32((uint32_t)(fu * 8192.0f) * 2654435761u ^ (uint32_t)(e * 65536.0f) * 40503u);
     float jit = 0.5f + 0.0f * (hj & 0xffff) / 65536.0f;
     V3 Ls = V(0, 0, 0);
-    V3 lit = V(SKYP[30], SKYP[31], SKYP[32]), shade = V(SKYP[33], SKYP[34], SKYP[35]);
+    V3 lit = slot3(SKYP, SKY_CLOUD_LIT), shade = slot3(SKYP, SKY_CLOUD_SHADE);
     float sunup = sstep(-0.02f, 0.06f, -SUN_D.y);
     V3 litc = add(mul(lit, 0.45f), mul(SUN_C, 0.13f * sunup));
     float g1 = 0.78f, g2 = -0.25f;
@@ -219,27 +219,27 @@ static void cloud_columns(float u, float e, float mu, float Zb, float R, float c
     if (alpha < 0.003f) { *calpha = 0; *ccol = V(0, 0, 0); return; }
     V3 c = mul(Ls, 1.0f / alpha);
     float lowsun = sstep(0.12f, -0.02f, -SUN_D.y) * sstep(-0.25f, 0.4f, mu);
-    c = add(c, mul(V(SKYP[9], SKYP[10], SKYP[11]), SKYP[13] * lowsun * 0.35f));
+    c = add(c, mul(slot3(SKYP, SKY_GLOW), SKYP[SKY_GLOW_STR] * lowsun * 0.35f));
     // aerial perspective: the far deck dissolves into the sky BEHIND it (v27; up to v26 into the plain horizon
     // colour, so against a sunset glow far clouds stayed dark and their pixel-sized cores showed as specks)
     float haze = expf(-e * 28.0f);
-    *ccol = c; *calpha = alpha * SKYP[25] * (1 - 0.6f * haze) * (1 - 0.75f * haze) * sstep(0.0005f, 0.006f, e);
+    *ccol = c; *calpha = alpha * SKYP[SKY_CLOUD_ALPHA] * (1 - 0.6f * haze) * (1 - 0.75f * haze) * sstep(0.0005f, 0.006f, e);
 }
 static void cloud_layer(V3 d, float e, float mu, V3 *ccol, float *calpha) {
     *calpha = 0; *ccol = V(0, 0, 0);
-    int type = (int)SKYP[47];
-    float cov = SKYP[20], soft = maxf(SKYP[23], 0.05f), seed = SKYP[27], sig = SKYP[49] > 0 ? SKYP[49] : 4.0f;
-    int per0 = (int)SKYP[28] > 0 ? (int)SKYP[28] : 2;
+    int type = (int)SKYP[SKY_CLOUD_TYPE];
+    float cov = SKYP[SKY_CLOUD_COVER], soft = maxf(SKYP[SKY_CLOUD_SOFT], 0.05f), seed = SKYP[SKY_CLOUD_SEED], sig = SKYP[SKY_CLOUD_SIGMA] > 0 ? SKYP[SKY_CLOUD_SIGMA] : 4.0f;
+    int per0 = (int)SKYP[SKY_STRATUS_CELLS] > 0 ? (int)SKYP[SKY_STRATUS_CELLS] : 2;
     float u = CL_UOVR < 1e29f ? CL_UOVR : d.x / (A * d.z);
-    float R = SKYP[22] > 0 ? SKYP[22] : 2.5f;
-    float Zh = maxf(SKYP[48] > 0 ? SKYP[48] : 1.0f, 0.05f) / maxf(e, 0.003f);     // ground distance, layer heights
+    float R = SKYP[SKY_CLOUD_R] > 0 ? SKYP[SKY_CLOUD_R] : 2.5f;
+    float Zh = maxf(SKYP[SKY_DECK_H] > 0 ? SKYP[SKY_DECK_H] : 1.0f, 0.05f) / maxf(e, 0.003f);     // ground distance, layer heights
     if (SKY_LITE) {                                                 // bounce light: the layer's mean, smooth
         float a = cov * 0.85f * sstep(0.0f, 0.05f, e);
-        *ccol = mix3(V(SKYP[33], SKYP[34], SKYP[35]), V(SKYP[30], SKYP[31], SKYP[32]), 0.45f); *calpha = a * SKYP[25];
+        *ccol = mix3(slot3(SKYP, SKY_CLOUD_SHADE), slot3(SKYP, SKY_CLOUD_LIT), 0.45f); *calpha = a * SKYP[SKY_CLOUD_ALPHA];
         return;
     }
     (void)per0;
-    if (SKYP[63] > 0 && type != 3) { CL_FLAT = 1; cloud_columns(u, e, mu, Zh, R, cov, soft, seed, type, sig, ccol, calpha); CL_FLAT = 0; return; }
+    if (SKYP[SKY_TOWER_H] > 0 && type != 3) { CL_FLAT = 1; cloud_columns(u, e, mu, Zh, R, cov, soft, seed, type, sig, ccol, calpha); CL_FLAT = 0; return; }
     float den = cloud_dens(u, Zh, type, seed, R, cov, soft);
     if (den < 0.003f) return;
     // optical depth along the view: thicker toward the horizon, where the line of sight runs along the deck
@@ -251,7 +251,7 @@ static void cloud_layer(V3 d, float e, float mu, V3 *ccol, float *calpha) {
     float tau_s = 0;
     if (type != 3 && shl > 1e-4f) {
         sh = mul(sh, 1.0f / shl);
-        float stp = 0.18f, hs = maxf(SKYP[48] > 0 ? SKYP[48] : 1.0f, 0.05f);
+        float stp = 0.18f, hs = maxf(SKYP[SKY_DECK_H] > 0 ? SKYP[SKY_DECK_H] : 1.0f, 0.05f);
         for (int i = 1; i <= 3; i++) {
             float dX = sh.x * stp / R, dZ = sh.z * stp / R;         // layer heights
             if (CL_ASPECT > 0 && Zh * CL_ASPECT > hs) dZ *= Zh * CL_ASPECT / hs;   // cloud body: a cloud is that much deeper there
@@ -271,7 +271,7 @@ static void cloud_layer(V3 d, float e, float mu, V3 *ccol, float *calpha) {
     for (int o = 0; o < 3; o++) { ms += eb * expf(-tau_s * ea) * (o == 0 ? ph : 1.0f + (ph - 1) * 0.3f); ea *= 0.35f; eb *= 0.5f; }
     float powder = 1 - expf(-2.2f * tv);                            // thin edges facing away from the sun stay darker
     float pw = 0.55f + 0.45f * (mu > 0 ? 1.0f : powder);
-    V3 lit = V(SKYP[30], SKYP[31], SKYP[32]), shade = V(SKYP[33], SKYP[34], SKYP[35]);
+    V3 lit = slot3(SKYP, SKY_CLOUD_LIT), shade = slot3(SKYP, SKY_CLOUD_SHADE);
     float sunup = sstep(-0.02f, 0.06f, -SUN_D.y);
     V3 litc = add(mul(lit, 0.45f), mul(SUN_C, 0.13f * sunup));     // the sky's lit-cloud colour plus the sun itself
     // toward the sun, cores thicker than about one optical depth go dark and thin edges glow (silver linings)
@@ -281,12 +281,12 @@ static void cloud_layer(V3 d, float e, float mu, V3 *ccol, float *calpha) {
     V3 c = add(mul(litc, ms * pw * core + rim * 0.5f), mul(shade, (0.5f + 0.5f * (1 - den)) * (1 - 0.35f * back)));
     // the afterglow / low sun lights the undersides from the horizon (dusk)
     float lowsun = sstep(0.12f, -0.02f, -SUN_D.y) * sstep(-0.25f, 0.4f, mu);
-    c = add(c, mul(V(SKYP[9], SKYP[10], SKYP[11]), SKYP[13] * lowsun * 0.35f * (0.4f + 0.6f * den)));
+    c = add(c, mul(slot3(SKYP, SKY_GLOW), SKYP[SKY_GLOW_STR] * lowsun * 0.35f * (0.4f + 0.6f * den)));
     // aerial perspective: the far deck fades into the horizon
     // aerial perspective: the far deck dissolves into the sky BEHIND it (v27; up to v26 into the plain horizon
     // colour, so against a sunset glow far clouds stayed dark and their pixel-sized cores showed as specks)
     float haze = expf(-e * 28.0f);
-    *ccol = c; *calpha = alpha * SKYP[25] * (1 - 0.6f * haze) * (1 - 0.75f * haze) * sstep(0.0005f, 0.006f, e);
+    *ccol = c; *calpha = alpha * SKYP[SKY_CLOUD_ALPHA] * (1 - 0.6f * haze) * (1 - 0.75f * haze) * sstep(0.0005f, 0.006f, e);
 }
 static V3 sky_dir0x(V3 d, int with_sun, int proc) {
     if (ENV && !proc) {
@@ -298,47 +298,47 @@ static V3 sky_dir0x(V3 d, int with_sun, int proc) {
         return c;
     }
     float e = -d.y;
-    V3 zen = V(SKYP[0], SKYP[1], SKYP[2]), hor = V(SKYP[3], SKYP[4], SKYP[5]), gnd = V(SKYP[6], SKYP[7], SKYP[8]);
+    V3 zen = slot3(SKYP, SKY_ZENITH), hor = slot3(SKYP, SKY_HORIZON), gnd = slot3(SKYP, SKY_GROUND);
     V3 c;
     float mu0 = dot(d, SUN_D);
-    if (SKYP[37] + SKYP[38] + SKYP[39] > 0) hor = mix3(V(SKYP[37], SKYP[38], SKYP[39]), hor, sstep(-0.6f, 0.95f, mu0));
-    if (e >= 0) { float t = powf(1 - e, SKYP[15]); c = mix3(zen, hor, t); }
+    if (SKYP[SKY_HORIZON_AWAY] + SKYP[SKY_HORIZON_AWAY + 1] + SKYP[SKY_HORIZON_AWAY + 2] > 0) hor = mix3(slot3(SKYP, SKY_HORIZON_AWAY), hor, sstep(-0.6f, 0.95f, mu0));
+    if (e >= 0) { float t = powf(1 - e, SKYP[SKY_GRADIENT]); c = mix3(zen, hor, t); }
     else { float t = sstep(0, 0.08f, -e); c = mix3(hor, gnd, t); }
     float mu = dot(d, SUN_D);
-    V3 glow = V(SKYP[9], SKYP[10], SKYP[11]);
-    float hz = expf(-fabsf(e) * SKYP[16]);                       // the glow hugs the horizon
-    float g = SKYP[13] * (expf((mu - 1) / SKYP[12]) + 0.3f * powf(maxf(mu, 0), 6) * hz) + SKYP[14] * hz * powf(maxf(mu, 0), 2);
+    V3 glow = slot3(SKYP, SKY_GLOW);
+    float hz = expf(-fabsf(e) * SKYP[SKY_GLOW_HUG]);                       // the glow hugs the horizon
+    float g = SKYP[SKY_GLOW_STR] * (expf((mu - 1) / SKYP[SKY_GLOW_WIDTH]) + 0.3f * powf(maxf(mu, 0), 6) * hz) + SKYP[SKY_GLOW_WIDE] * hz * powf(maxf(mu, 0), 2);
     c = add(c, mul(glow, g));
     // clouds: stratus streaks low over the horizon, laid out per repeat (periodic in the copy coordinate
     // u = dx / (a dz)) so the sky is seamless from repeat to repeat; their undersides catch the afterglow
-    if (SKYP[20] > 0 && SKYP[47] > 0 && e > 0.0005f && d.z > 0.05f) {      // v12 lit cloud layers
+    if (SKYP[SKY_CLOUD_COVER] > 0 && SKYP[SKY_CLOUD_TYPE] > 0 && e > 0.0005f && d.z > 0.05f) {      // v12 lit cloud layers
         V3 cc; float ca; cloud_layer(d, e, mu0, &cc, &ca);
         if (ca > 0) c = mix3(c, cc, clampf(ca, 0, 1));
-    } else if (SKYP[20] > 0 && e > 0.0015f && d.z > 0.05f) {
+    } else if (SKYP[SKY_CLOUD_COVER] > 0 && e > 0.0015f && d.z > 0.05f) {
         float u = d.x / (A * d.z);
-        int per = (int)SKYP[28] > 0 ? (int)SKYP[28] : 2;
+        int per = (int)SKYP[SKY_STRATUS_CELLS] > 0 ? (int)SKYP[SKY_STRATUS_CELLS] : 2;
         float qx = u * per;
-        float qy = logf(e) * SKYP[22];                       // bands crowd toward the horizon like a deck in perspective
-        float zf = 1 - sstep(SKYP[21] * 0.5f, SKYP[21], e);  // only low over the horizon
-        float n = fbmp(qx, qy, SKYP[27], per, 5) * 0.5f + 0.5f;
-        float m = fbmp(qx * 0.5f + 3.1f, qy * 0.35f, SKYP[27] + 5.7f, per, 3) * 0.5f + 0.5f;
-        float cov = SKYP[20] * (0.6f + 0.8f * m);
-        float den = sstep(1 - cov, 1 - cov + SKYP[23], n) * zf;
+        float qy = logf(e) * SKYP[SKY_CLOUD_R];                       // bands crowd toward the horizon like a deck in perspective
+        float zf = 1 - sstep(SKYP[SKY_STRATUS_TOP] * 0.5f, SKYP[SKY_STRATUS_TOP], e);  // only low over the horizon
+        float n = fbmp(qx, qy, SKYP[SKY_CLOUD_SEED], per, 5) * 0.5f + 0.5f;
+        float m = fbmp(qx * 0.5f + 3.1f, qy * 0.35f, SKYP[SKY_CLOUD_SEED] + 5.7f, per, 3) * 0.5f + 0.5f;
+        float cov = SKYP[SKY_CLOUD_COVER] * (0.6f + 0.8f * m);
+        float den = sstep(1 - cov, 1 - cov + SKYP[SKY_CLOUD_SOFT], n) * zf;
         if (den > 0.002f) {
             float hy = 0.12f;
-            float ny = fbmp(qx, qy + hy, SKYP[27], per, 4) - fbmp(qx, qy - hy, SKYP[27], per, 4);
-            float lit = clampf(0.5f - ny / (2 * hy) * SKYP[29], 0, 1.3f);   // the underside faces the glow below
+            float ny = fbmp(qx, qy + hy, SKYP[SKY_CLOUD_SEED], per, 4) - fbmp(qx, qy - hy, SKYP[SKY_CLOUD_SEED], per, 4);
+            float lit = clampf(0.5f - ny / (2 * hy) * SKYP[SKY_STRATUS_LIGHT], 0, 1.3f);   // the underside faces the glow below
             float glow = powf(maxf(mu, 0), 8) * 0.6f + 0.4f;
-            V3 sunc = V(SKYP[30], SKYP[31], SKYP[32]), shad = V(SKYP[33], SKYP[34], SKYP[35]);
-            V3 cc = mix3(shad, mul(sunc, glow), lit * (1 - sstep(0.0f, SKYP[21], e) * 0.5f));
-            c = mix3(c, cc, den * SKYP[25]);
+            V3 sunc = slot3(SKYP, SKY_CLOUD_LIT), shad = slot3(SKYP, SKY_CLOUD_SHADE);
+            V3 cc = mix3(shad, mul(sunc, glow), lit * (1 - sstep(0.0f, SKYP[SKY_STRATUS_TOP], e) * 0.5f));
+            c = mix3(c, cc, den * SKYP[SKY_CLOUD_ALPHA]);
         }
     }
     // stars: one per cell of a grid in (u, elevation), each a small soft spot; they fade into the glow
-    if (SKYP[40] > 0 && e > 0.01f && d.z > 0.05f) {
+    if (SKYP[SKY_STARS] > 0 && e > 0.01f && d.z > 0.05f) {
         float u = CL_UOVR < 1e29f ? CL_UOVR : d.x / (A * d.z), el = asinf(clampf(e, -1, 1));   // on the dome: its own copy coordinate
-        int nu = (int)SKYP[41];
-        float cu = 1.0f / nu, ce = SKYP[42];                 // cell size: u units, radians
+        int nu = (int)SKYP[SKY_STAR_CELLS];
+        float cu = 1.0f / nu, ce = SKYP[SKY_STAR_CELL_EL];                 // cell size: u units, radians
         float fu = (u + 0.5f) / cu, fe = el / ce;
         int iu = (int)floorf(fu), ie = (int)floorf(fe);
         float star = 0;
@@ -346,26 +346,26 @@ static V3 sky_dir0x(V3 d, int with_sun, int proc) {
             int ju = ((iu + a) % nu + nu) % nu, je = ie + b;
             uint32_t hsh = hash32((uint32_t)ju * 73856093u ^ (uint32_t)je * 19349663u ^ 0x5bd1e995u);
             float p = (hsh & 0xffff) / 65536.0f;
-            if (p > SKYP[43]) continue;
+            if (p > SKYP[SKY_STAR_SHARE]) continue;
             uint32_t h2 = hash32(hsh), h3 = hash32(h2);
             float su = (iu + a + 0.1f + 0.8f * (h2 & 0xffff) / 65536.0f) * cu - 0.5f;
             float se = (ie + b + 0.1f + 0.8f * (h3 & 0xffff) / 65536.0f) * ce;
             float dxp = (u - su) * E, dyp = (el - se) * D;            // picture pixels
             float br = powf((h3 >> 16) / 65536.0f, 6.0f);
-            float sg = SKYP[44];
+            float sg = SKYP[SKY_STAR_SIZE];
             star += br * expf(-(dxp * dxp + dyp * dyp) / (2 * sg * sg));
         }
-        float vis = sstep(SKYP[45], SKYP[46], e);
-        c = add(c, mul(V(0.9f, 0.95f, 1.0f), star * SKYP[40] * vis));
+        float vis = sstep(SKYP[SKY_STAR_FADE0], SKYP[SKY_STAR_FADE1], e);
+        c = add(c, mul(V(0.9f, 0.95f, 1.0f), star * SKYP[SKY_STARS] * vis));
     }
     // v12 NIGHT SKY.  The Milky Way: a band of unresolved starlight with dark dust lanes and a dusting of faint stars,
     // laid along a gentle wave so it joins its copies; and aurora: folded curtains of light, green below and red-violet
     // above, with fine vertical rays.  Both at infinity (they fuse with the stars); both periodic in the copy coordinate.
-    if ((SKYP[50] > 0 || SKYP[52] > 0) && e > 0.0f && d.z > 0.05f && !SKY_LITE) {
+    if ((SKYP[SKY_MILKY] > 0 || SKYP[SKY_AURORA] > 0) && e > 0.0f && d.z > 0.05f && !SKY_LITE) {
         float u = d.x / (A * d.z), el = asinf(clampf(e, -1, 1));
         float vis = sstep(0.0f, 0.03f, e);
-        if (SKYP[50] > 0) {
-            float ec = SKYP[51] + 0.035f * sinf(6.2832f * u + 1.3f), w = 0.05f;
+        if (SKYP[SKY_MILKY] > 0) {
+            float ec = SKYP[SKY_MILKY_EL] + 0.035f * sinf(6.2832f * u + 1.3f), w = 0.05f;
             float dd = (el - ec) / w, band = expf(-dd * dd);
             if (band > 0.01f) {
                 float n = fbmp(u * 6, el * 60, 17.7f, 6, 5) * 0.5f + 0.5f;
@@ -373,11 +373,11 @@ static V3 sky_dir0x(V3 d, int with_sun, int proc) {
                 float speck = powf(maxf(fbmp(u * 96, el * 900, 5.5f, 96, 2) * 0.5f + 0.5f, 0), 9.0f) * 6.0f;
                 float glow = band * (0.45f + 0.75f * n) * (1 - 0.75f * lane) + band * speck;
                 V3 col = mix3(V(0.75f, 0.80f, 1.0f), V(1.0f, 0.92f, 0.80f), expf(-dd * dd * 3));
-                c = add(c, mul(col, glow * SKYP[50] * 0.02f * vis));
+                c = add(c, mul(col, glow * SKYP[SKY_MILKY] * 0.02f * vis));
             }
         }
-        if (SKYP[52] > 0) {
-            float eb = SKYP[59] > 0 ? SKYP[59] : 0.03f, hh = SKYP[60] > 0 ? SKYP[60] : 0.09f;
+        if (SKYP[SKY_AURORA] > 0) {
+            float eb = SKYP[SKY_AURORA_BASE] > 0 ? SKYP[SKY_AURORA_BASE] : 0.03f, hh = SKYP[SKY_AURORA_HEIGHT] > 0 ? SKYP[SKY_AURORA_HEIGHT] : 0.09f;
             if (el > eb - 0.01f) {
                 float x = u * 3;
                 float fold = fbmp(x, el * 3, 41.0f, 3, 3);
@@ -385,15 +385,15 @@ static V3 sky_dir0x(V3 d, int with_sun, int proc) {
                 float rays = 0.55f + 0.45f * (fbmp(x * 14, el * 2, 53.0f, 42, 2) * 0.5f + 0.5f);
                 float t = (el - eb) / hh;
                 float prof = sstep(-0.12f, 0.05f, t) * expf(-maxf(t, 0) * 1.6f);
-                V3 lo = V(SKYP[53], SKYP[54], SKYP[55]), hi = V(SKYP[56], SKYP[57], SKYP[58]);
+                V3 lo = slot3(SKYP, SKY_AURORA_LO), hi = slot3(SKYP, SKY_AURORA_HI);
                 V3 col = mix3(lo, hi, sstep(0.15f, 1.1f, t));
-                c = add(c, mul(col, cur * rays * prof * SKYP[52] * 0.05f * vis));
+                c = add(c, mul(col, cur * rays * prof * SKYP[SKY_AURORA] * 0.05f * vis));
             }
         }
     }
     if (with_sun && mu > SUN_COS) {
         float r = (1 - mu) / (1 - SUN_COS);
-        c = add(c, mul(SUN_C, SKYP[17] * (1 - 0.6f * r * r)));
+        c = add(c, mul(SUN_C, SKYP[SKY_SUN_DISC] * (1 - 0.6f * r * r)));
     }
     return c;
 }

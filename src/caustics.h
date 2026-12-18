@@ -12,9 +12,9 @@
 //  - read: Epanechnikov disc, radius a few picture pixels at the receiver (wider when seen through optics: the ray
 //    footprint again), flat-disc and normal tests against leaks
 static inline int caster_kind(const float *M) {
-    int type = (int)M[6];
-    if (type == 1) return 1;
-    if (type == 0 && M[4] > 0.5f && M[3] <= 0.1f) return 2;
+    int type = (int)M[MAT_TYPE];
+    if (type == MT_GLASS) return 1;
+    if (type == MT_STD && M[MAT_METAL] > 0.5f && M[MAT_ROUGH] <= 0.1f) return 2;
     return 0;
 }
 static inline void ph_cell(const float *p, int *c) { float k = 0.5f / PH_RCELL; c[0] = (int)floorf(p[0] * k); c[1] = (int)floorf(p[1] * k); c[2] = (int)floorf(p[2] * k); }
@@ -31,7 +31,7 @@ static void ph_store(V3 P, V3 phi, V3 n) {
 static void ph_interact(const Geo *g, V3 d, V3 phi, float cut, float td, int dsp, int depth);
 static void ph_fly(V3 o, V3 d, V3 phi, float cut, float td, int dsp, int depth, const float *absorb) {
     if (depth > 12 || lum(phi) < cut) return;
-    Hit h; if (!world_trace(o, d, 0, 1e9f, 0, &h)) return;
+    Hit h; if (!world_trace(o, d, 0, 1e9f, ST_CLOSEST, &h)) return;
     V3 P = add(o, mul(d, h.t));
     if (WATER && P.y > WY) return;
     if (absorb) phi = vm(phi, V(expf(-absorb[0] * h.t), expf(-absorb[1] * h.t), expf(-absorb[2] * h.t)));
@@ -44,22 +44,22 @@ static void ph_interact(const Geo *g, V3 d, V3 phi, float cut, float td, int dsp
     if (ck == 1) {
         int entering = dot(d, Ng) < 0; V3 n = entering ? N : mul(N, -1);
         if (dot(d, n) > -1e-4f) n = entering ? Ng : mul(Ng, -1);
-        float ior = M[7] + 0.5f * M[45] * td, eta = entering ? 1.0f / ior : ior;
+        float ior = M[MAT_IOR] + 0.5f * M[MAT_DISP] * td, eta = entering ? 1.0f / ior : ior;
         float ci = -dot(d, n), k = 1 - eta * eta * (1 - ci * ci);
         float f0 = (1 - ior) / (1 + ior); f0 *= f0;
         float F = k < 0 ? 1.0f : f0 + (1 - f0) * powf(1 - ci, 5);
-        if (M[45] > 0) dsp = 1;
-        ph_fly(add(P, mul(n, e)), refl(d, n), mul(phi, F), cut, td, dsp, depth + 1, entering ? 0 : M + 8);
-        if (k >= 0) ph_fly(add(P, mul(n, -e)), nrm(add(mul(d, eta), mul(n, eta * ci - sqrtf(k)))), mul(phi, 1 - F), cut, td, dsp, depth + 1, entering ? M + 8 : 0);
+        if (M[MAT_DISP] > 0) dsp = 1;
+        ph_fly(add(P, mul(n, e)), refl(d, n), mul(phi, F), cut, td, dsp, depth + 1, entering ? 0 : M + MAT_ABSORB);
+        if (k >= 0) ph_fly(add(P, mul(n, -e)), nrm(add(mul(d, eta), mul(n, eta * ci - sqrtf(k)))), mul(phi, 1 - F), cut, td, dsp, depth + 1, entering ? M + MAT_ABSORB : 0);
         return;
     }
     if (ck == 2) {
         V3 n = dot(d, Ng) < 0 ? N : mul(N, -1);
         if (dot(d, n) > -1e-4f) n = dot(d, Ng) < 0 ? Ng : mul(Ng, -1);
-        ph_fly(add(P, mul(n, e)), refl(d, n), vm(phi, V(M[0], M[1], M[2])), cut, td, dsp, depth + 1, 0);
+        ph_fly(add(P, mul(n, e)), refl(d, n), vm(phi, slot3(M, MAT_ALB)), cut, td, dsp, depth + 1, 0);
         return;
     }
-    if (depth == 0 || (int)M[6] != 0) return;                       // emitters and floor mirrors keep nothing
+    if (depth == 0 || (int)M[MAT_TYPE] != MT_STD) return;                       // emitters and floor mirrors keep nothing
     if (fabsf(copyc(P)) > 1.6f) return;
     if (dsp) phi = vm(phi, V(4 * maxf(0, -td), 2 * (1 - fabsf(td)), 4 * maxf(0, td)));      // red .. green .. blue, each averaging 1
     ph_store(P, phi, dot(d, Ng) < 0 ? Ng : mul(Ng, -1));
@@ -80,7 +80,7 @@ static void ph_emit(int prim, int k, V3 a, V3 e1, V3 e2, float hk, V3 st_, V3 sb
         float q = SUN_TAN * sqrtf(rnd(&rng)), ph = 2 * PI * rnd(&rng);
         V3 L = nrm(add(SUN_D, add(mul(st_, q * cosf(ph)), mul(sb_, q * sinf(ph)))));
         float e = eps_at(P), sg = dot(ng, L) > 0 ? 1.0f : -1.0f;
-        Hit hh; if (world_trace(add(P, mul(ng, e * sg)), L, 0, 1e9f, 0, &hh)) continue;       // something nearer the sun: not the first thing met
+        Hit hh; if (world_trace(add(P, mul(ng, e * sg)), L, 0, 1e9f, ST_CLOSEST, &hh)) continue;       // something nearer the sun: not the first thing met
         float td = 2 * (i * 0.7548777f + o3 - floorf(i * 0.7548777f + o3)) - 1;
         Geo g; hit_geo(prim, u, v, k, P, &g);
         ph_interact(&g, mul(L, -1), flux, cut, td, 0, 0);

@@ -1,14 +1,6 @@
 // material.h - materials, shadows, mirrors.  Part of stracer.c (a unity build): included in order, never on its own.
 // materials
-// MAT layout (MS floats): 0-2 albedo, 3 rough, 4 metal, 5 spec F0, 6 type (0 std, 1 glass, 2 emissive), 7 ior,
-// 8-10 absorption (glass, per world unit), 11-13 emission, 14 texture (0 none, 1 marble, 2 stone, 3 bark-ish, 4 paper),
-// 15 texture scale, 16-18 second colour, 19 bump, 20 translucency, 21 wet band height above water, 22 moss amount,
-// 23-25 moss colour, 26 tex contrast, 27 cells per repeat, 28-30 masonry, 31 colour image + 1, 32 normal map + 1,
-// 33 normal map strength, 34 metal/roughness image + 1, 35 emission image + 1, 36 alpha cut-off (0: 0.5),
-// 37 surface detail amount, 38 surface detail size (picture pixels), 39 mirror reflectance, 40 mirror ripple
-// v27: 41 optic (1 always traced per eye, -1 never), 42 thin film (nm), 43 glitter amount, 44 flake size (px at 8K),
-// 45 dispersion (index spread red to blue), 46 flake roughness
-// v27: 47 sheer (open share); v29: 48 phantom (seen only in depth: shows what lies behind it, repeated at its own depth)
+// MAT layout: the MAT_ slots in scene.h
 typedef struct { V3 alb; float rough, metal, f0; int type; float ior; V3 absorb, emis; float transl, film, glit, glit_px, disp, glit_ro; } MatS;
 // SURFACE DETAIL: a fine relief and shade variation fixed to the surface (a function of the canonical point alone, so
 // every repeat and both eyes see the same), sized in picture pixels at every depth: two octaves of noise, the scale
@@ -74,19 +66,19 @@ static void img_tex(float slot, const Geo *g, float graze, float *c) {
 }
 static void mat_eval(int mi, const Geo *g, MatS *m, V3 *N_, V3 Vv) {
     const float *M = MAT + mi * MS;
-    m->alb = V(M[0], M[1], M[2]); m->rough = M[3]; m->metal = M[4]; m->f0 = M[5]; m->type = (int)M[6]; m->ior = M[7];
-    m->absorb = V(M[8], M[9], M[10]); m->emis = V(M[11], M[12], M[13]); m->transl = M[20];
-    m->film = M[42]; m->glit = M[43]; m->glit_px = M[44] > 0 ? M[44] : 10.0f; m->disp = M[45]; m->glit_ro = M[46] > 0 ? M[46] : 0.2f;
-    int tex = (int)M[14]; float sc = M[15] > 0 ? M[15] : 1;
+    m->alb = slot3(M, MAT_ALB); m->rough = M[MAT_ROUGH]; m->metal = M[MAT_METAL]; m->f0 = M[MAT_F0]; m->type = (int)M[MAT_TYPE]; m->ior = M[MAT_IOR];
+    m->absorb = slot3(M, MAT_ABSORB); m->emis = slot3(M, MAT_EMIS); m->transl = M[MAT_TRANSL];
+    m->film = M[MAT_FILM]; m->glit = M[MAT_GLITTER]; m->glit_px = M[MAT_FLAKE_PX] > 0 ? M[MAT_FLAKE_PX] : 10.0f; m->disp = M[MAT_DISP]; m->glit_ro = M[MAT_FLAKE_ROUGH] > 0 ? M[MAT_FLAKE_ROUGH] : 0.2f;
+    int tex = (int)M[MAT_TEX]; float sc = M[MAT_TEX_SCALE] > 0 ? M[MAT_TEX_SCALE] : 1;
     float graze = 1.0f / maxf(fabsf(dot(Vv, g->N)), 0.05f);   // a pixel's footprint stretches at grazing angles
     TEX_VV = Vv;
     float fw = foot_px(g->P) / sc * graze;                      // one picture pixel (or the ray's footprint), in texture units
-    // texture space: x runs along the repeat (periodic, N cells per repeat) when M[27] > 0, so textures join their copies
-    int N = (int)M[27];
+    // texture space: x runs along the repeat (periodic, N cells per repeat) when MAT_TEX_CELLS > 0, so textures join their copies
+    int N = (int)M[MAT_TEX_CELLS];
     float cc = copyc(g->Pc); cc -= floorf(cc + 0.5f);
     V3 p = N > 0 ? V((cc + 0.5f) * N, g->Pc.y / sc, g->Pc.z / sc) : mul(g->Pc, 1.0f / sc);
     TX_PER_T = N;
-    V3 c2 = V(M[16], M[17], M[18]); float con = M[26] > 0 ? M[26] : 1;
+    V3 c2 = slot3(M, MAT_COL2); float con = M[MAT_TEX_CONTRAST] > 0 ? M[MAT_TEX_CONTRAST] : 1;
     if (tex == 1) {           // marble: soft veins through a turbulent field
         float tt = turbt(p, 5, fw);
         float vein = sinf(p.x * 2.1f + p.y * 0.8f + p.z * 1.3f + tt * 9.0f);
@@ -99,14 +91,14 @@ static void mat_eval(int mi, const Geo *g, MatS *m, V3 *N_, V3 Vv) {
         float k = 1 + con * (0.35f * a + 0.15f * b);
         m->alb = mix3(mul(m->alb, k), c2, clampf(sstep(0.15f, 0.55f, fbmt(mul(p, 1.0f), 3, fw)) * 0.5f * con, 0, 1));
         if (tex == 5 && N > 0) {
-            float hb = M[28];                                      // course height (world)
+            float hb = M[MAT_COURSE];                                      // course height (world)
             float fy = g->Pc.y / hb; int row = (int)floorf(fy); fy -= row;
-            int nb = (int)M[29] > 0 ? (int)M[29] : N;              // blocks per repeat
+            int nb = (int)M[MAT_BLOCKS] > 0 ? (int)M[MAT_BLOCKS] : N;              // blocks per repeat
             float xb = (cc + 0.5f) * nb + ((row & 1) ? 0.5f : 0.0f) + 0.23f * (hash32((uint32_t)row * 2654435761u) & 255) / 255.0f * 0;
             int bi = (int)floorf(xb); float fx = xb - bi;
             int bw = ((bi % nb) + nb) % nb;
             float blk_w = A * maxf(g->Pc.z, 1) / nb;              // block length in world units
-            float jx = M[30] * hb / blk_w, jy = M[30];             // joint width as a fraction of the block, of the course
+            float jx = M[MAT_JOINT] * hb / blk_w, jy = M[MAT_JOINT];             // joint width as a fraction of the block, of the course
             float pxw = (D + maxf(g->P.z, 0)) / D;                 // one picture pixel in world units
             float ax = maxf(jx, 0.6f * pxw / blk_w), ay = maxf(jy, 0.6f * pxw / hb);
             float ex = minf(fx, 1 - fx), ey = minf(fy, 1 - fy);
@@ -123,36 +115,36 @@ static void mat_eval(int mi, const Geo *g, MatS *m, V3 *N_, V3 Vv) {
         float a = fbmt(mul(p, 3), 3, fw * 3);
         m->alb = mul(m->alb, 1 + 0.12f * con * a);
     }
-    if (M[31] > 0 && (int)M[31] - 1 < NTEX) {
-        float c[4]; img_tex(M[31], g, graze, c);
+    if (M[MAT_IMG_COL] > 0 && (int)M[MAT_IMG_COL] - 1 < NTEX) {
+        float c[4]; img_tex(M[MAT_IMG_COL], g, graze, c);
         m->alb = vm(m->alb, V(c[0], c[1], c[2]));
     }
-    if (M[34] > 0 && (int)M[34] - 1 < NTEX) {          // metal / roughness map (glTF layout: green roughness, blue metal)
-        float c[4]; img_tex(M[34], g, graze, c);
+    if (M[MAT_IMG_MR] > 0 && (int)M[MAT_IMG_MR] - 1 < NTEX) {          // metal / roughness map (glTF layout: green roughness, blue metal)
+        float c[4]; img_tex(M[MAT_IMG_MR], g, graze, c);
         m->rough = clampf(m->rough * c[1], 0, 1); m->metal = clampf(m->metal * c[2], 0, 1);
     }
-    if (M[35] > 0 && (int)M[35] - 1 < NTEX) {          // emission map
-        float c[4]; img_tex(M[35], g, graze, c);
+    if (M[MAT_IMG_EMIS] > 0 && (int)M[MAT_IMG_EMIS] - 1 < NTEX) {          // emission map
+        float c[4]; img_tex(M[MAT_IMG_EMIS], g, graze, c);
         m->emis = vm(m->emis, V(c[0], c[1], c[2]));
     }
     // the waterline: wet, darker, glossier stone; moss creeping up from the water
-    if (WATER && M[21] > 0) {
+    if (WATER && M[MAT_WET] > 0) {
         float hgt = WY - g->P.y;                  // height above the water (Y is down)
-        float band = 1 - sstep(0, M[21], hgt);
+        float band = 1 - sstep(0, M[MAT_WET], hgt);
         if (band > 0) {
-            float sw = M[21] * 0.35f;
+            float sw = M[MAT_WET] * 0.35f;
             V3 q = N > 0 ? V((cc + 0.5f) * N * sc / sw, g->Pc.y / sw, g->Pc.z / sw) : mul(g->Pc, 1.0f / sw);
             int keep = TX_PER_T; if (N > 0) TX_PER_T = (int)fmaxf(1, roundf(N * sc / sw));
             float nn = fbmt(q, 4, (D + maxf(g->P.z, 0)) / D / sw);
             TX_PER_T = keep;
-            float moss = clampf(M[22] * band * (0.6f + 1.2f * nn), 0, 1);
+            float moss = clampf(M[MAT_MOSS] * band * (0.6f + 1.2f * nn), 0, 1);
             m->alb = mul(m->alb, 1 - 0.45f * band);
             m->rough = m->rough * (1 - 0.65f * band);
-            m->alb = mix3(m->alb, V(M[23], M[24], M[25]), moss);
+            m->alb = mix3(m->alb, slot3(M, MAT_MOSS_COL), moss);
         }
     }
     *N_ = g->N;
-    float bump = M[19] * (1 - sstep(0.06f, 0.2f, fw * 4));       // no bump finer than the pixels can show
+    float bump = M[MAT_BUMP] * (1 - sstep(0.06f, 0.2f, fw * 4));       // no bump finer than the pixels can show
     if (bump > 0 && tex) {    // bump: gradient of fine noise in texture space
         float h = 0.35f;
         V3 q = mul(p, 4.0f); TX_PER_T = N * 4;
@@ -167,9 +159,9 @@ static void mat_eval(int mi, const Geo *g, MatS *m, V3 *N_, V3 Vv) {
     TX_PER_T = 0;
     // surface detail
     // v27: a mirror traced for each eye must be smooth - relief on it would scramble the image it holds
-    int polished = OPTICS && OPTW && M[41] >= 0 && M[3] < 0.35f && (M[4] > 0.5f || OPTICS >= 2 || M[41] > 0);
-    if (M[37] > 0 && m->type == 0 && !polished) {
-        float amt = M[37], px = (M[38] > 0 ? M[38] : 24.0f) * DET_K, cell;
+    int polished = OPTICS && OPTW && M[MAT_OPTIC] >= 0 && M[MAT_ROUGH] < 0.35f && (M[MAT_METAL] > 0.5f || OPTICS >= 2 || M[MAT_OPTIC] > 0);
+    if (M[MAT_DETAIL] > 0 && m->type == MT_STD && !polished) {
+        float amt = M[MAT_DETAIL], px = (M[MAT_DETAIL_PX] > 0 ? M[MAT_DETAIL_PX] : 24.0f) * DET_K, cell;
         int wrapped = N > 0;
         float h0 = det_height(g->Pc, wrapped, px, &cell);
         if (FOOT_SEC) amt *= clampf(0.75f * cell / foot_px(g->P) - 0.5f, 0, 1);      // detail finer than the ray's footprint is averaged away
@@ -183,9 +175,9 @@ static void mat_eval(int mi, const Geo *g, MatS *m, V3 *N_, V3 Vv) {
         m->alb = mul(m->alb, maxf(0.0f, 1.0f + 0.35f * amt * h0));
     }
     // normal map (tangent space, OpenGL convention: green along the texture's v, which runs up the image)
-    if (M[32] > 0 && (int)M[32] - 1 < NTEX && dot(g->T, g->T) > 1e-20f) {
-        float c[4]; img_tex(M[32], g, graze, c);
-        float sc = M[33], nx = (2 * c[0] - 1) * sc, ny = (2 * c[1] - 1) * sc, nz = maxf(2 * c[2] - 1, 0.05f);
+    if (M[MAT_IMG_NORMAL] > 0 && (int)M[MAT_IMG_NORMAL] - 1 < NTEX && dot(g->T, g->T) > 1e-20f) {
+        float c[4]; img_tex(M[MAT_IMG_NORMAL], g, graze, c);
+        float sc = M[MAT_NORMAL_STR], nx = (2 * c[0] - 1) * sc, ny = (2 * c[1] - 1) * sc, nz = maxf(2 * c[2] - 1, 0.05f);
         V3 n0 = *N_, t = sub(g->T, mul(n0, dot(g->T, n0)));
         if (dot(t, t) > 1e-20f) {
             t = nrm(t); V3 b = mul(cross(n0, t), g->tsgn);
@@ -267,22 +259,20 @@ static V3 caustic_E(V3 P, V3 n);
 // shadow transmittance toward a direction (opaque blocks, glass tints)
 static V3 shadow_geo(V3 o, V3 d, float tmax) {
     Hit h;
-    if (world_trace(o, d, 0, tmax, 1, &h)) return V(0, 0, 0);
-    if (HAS_GLASS && world_trace(o, d, 0, tmax, 2, &h)) {
+    if (world_trace(o, d, 0, tmax, ST_SHADOW, &h)) return V(0, 0, 0);
+    if (HAS_GLASS && world_trace(o, d, 0, tmax, ST_GLASS, &h)) {
         if (SH_SUN && NPH > 0) return V(0, 0, 0);       // v27 caustics: what the sun sends through glass is in the photon map
-        int mi = (h.prim < NTRI) ? TM[h.prim] : SM[h.prim - NTRI];
+        int mi = prim_mat(h.prim);
         const float *M = MAT + mi * MS;
-        return mul(V(M[16], M[17], M[18]), 0.85f);      // glass casts a tinted, slightly dimmed shadow
+        return mul(slot3(M, MAT_COL2), 0.85f);      // glass casts a tinted, slightly dimmed shadow
     }
     return V(1, 1, 1);
 }
 static float vol_tau(V3 o, V3 d, float L);              // optical depth of the shaped volumes along a ray (below)
-static int NVOL;
-static float FOGP[32];
 static V3 shadow(V3 o, V3 d, float tmax) {
     V3 r = shadow_geo(o, d, tmax);
     // sunlight on surfaces also passes through the shaped volumes (fog banks and clouds cast soft shadows)
-    if (NVOL > 0 && tmax > 1e8f && FOGP[23] > 0 && (r.x + r.y + r.z) > 0) r = mul(r, expf(-vol_tau(o, d, FOGP[22])));
+    if (NVOL > 0 && tmax > 1e8f && FOGP[FOG_VOL_SHADOW] > 0 && (r.x + r.y + r.z) > 0) r = mul(r, expf(-vol_tau(o, d, FOGP[FOG_SHADOW_LEN])));
     return r;
 }
 static inline float eps_at(V3 p) { return maxf(0.5f, 2e-5f * (fabsf(p.x) + fabsf(p.y) + fabsf(p.z) + D)); }
@@ -290,14 +280,14 @@ static inline float eps_at(V3 p) { return maxf(0.5f, 2e-5f * (fabsf(p.x) + fabsf
 static V3 trace_rad(V3 o, V3 d, int depth, Rng *rng, float *tout);
 static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng);
 
-// MIRRORS beyond the water: a surface of a 'mirror' material (type 3) is a horizontal mirror at the height where it is
+// MIRRORS beyond the water: a surface of a 'mirror' material (MT_MIRROR) is a horizontal mirror at the height where it is
 // seen (a polished floor, a table top, a still pool).  Like the water it commutes with the shear, so what it reflects is
 // shown at the depth of its mirror image.  mm: the mirror's material (-1: the water); my: its height.
 typedef struct { float y, amp, wl, f0, refl; int cells; V3 tint, body; } Mir;
 static Mir mirror_of(int mm, float my) {
     Mir r; const float *M = MAT + mm * MS;
-    r.y = my; r.amp = M[40]; r.wl = 400.0f * DET_K; r.cells = 12; r.f0 = M[5]; r.refl = M[39] > 0 ? M[39] : 1.0f;
-    r.tint = V(M[16], M[17], M[18]); r.body = V(M[0], M[1], M[2]);
+    r.y = my; r.amp = M[MAT_MIRROR_RIPPLE]; r.wl = 400.0f * DET_K; r.cells = 12; r.f0 = M[MAT_F0]; r.refl = M[MAT_MIRROR_REFL] > 0 ? M[MAT_MIRROR_REFL] : 1.0f;
+    r.tint = slot3(M, MAT_COL2); r.body = slot3(M, MAT_ALB);
     return r;
 }
 static V3 mirror_normal(const Mir *mr, float u, float y) {

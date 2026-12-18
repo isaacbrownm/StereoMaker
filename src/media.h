@@ -3,66 +3,60 @@
 static float fog_density(V3 p) {
     // a height fog with soft lumps; the lumps live in each repeat's own frame (periodic in the copy coordinate)
     float hgt = WY - p.y;                                 // height above the water
-    float haze = FOGP[14] > 0 ? FOGP[2] * expf(-maxf(hgt, 0) / FOGP[14]) : FOGP[2];
-    float base = FOGP[0] * expf(-maxf(hgt, 0) / FOGP[1]) + haze;
+    float haze = FOGP[FOG_HAZE_H] > 0 ? FOGP[FOG_HAZE] * expf(-maxf(hgt, 0) / FOGP[FOG_HAZE_H]) : FOGP[FOG_HAZE];
+    float base = FOGP[FOG_MIST] * expf(-maxf(hgt, 0) / FOGP[FOG_MIST_H]) + haze;
     float c = copyc(p);
-    float n = fbmp(c * FOGP[4], p.y / FOGP[3], p.z / FOGP[3], (int)FOGP[4], 4) * 0.5f + 0.5f;
-    float lump = sstep(FOGP[5], FOGP[5] + 0.35f, n);
-    float fade = FOGP[13] > 0 ? 1 - sstep(FOGP[12], FOGP[13], p.z) : 1;     // the air thins out into the sky
-    return base * (FOGP[6] + (1 - FOGP[6]) * lump) * fade;
+    float n = fbmp(c * FOGP[FOG_LUMP_CELLS], p.y / FOGP[FOG_LUMP_SIZE], p.z / FOGP[FOG_LUMP_SIZE], (int)FOGP[FOG_LUMP_CELLS], 4) * 0.5f + 0.5f;
+    float lump = sstep(FOGP[FOG_LUMP_LEVEL], FOGP[FOG_LUMP_LEVEL] + 0.35f, n);
+    float fade = FOGP[FOG_FADE_Z1] > 0 ? 1 - sstep(FOGP[FOG_FADE_Z0], FOGP[FOG_FADE_Z1], p.z) : 1;     // the air thins out into the sky
+    return base * (FOGP[FOG_LUMP_FLOOR] + (1 - FOGP[FOG_LUMP_FLOOR]) * lump) * fade;
 }
 // ------------------------------------------------------------------------------------------------------------------
 // VOLUMES: shaped, noisy pockets of medium - fog banks, cloud banks, mist pockets, glowing magical mist - placed in the
-// canonical repeat and repeated like everything else (their density is periodic in the copy coordinate).  Per volume
-// (VS floats): 0 shape (0 ellipsoid, 1 box), 1-3 centre, 4-6 half-size (engine units), 7 extinction per engine unit,
-// 8 noise 0..1 (0 a smooth blob, 1 billowing), 9 band: noise cells per repeat (>0: the volume runs across the whole
-// repeat, shaped in height and depth only), 10 edge softness 0..1, 11-13 scattering colour (albedo), 14-16 emission
-// (radiance per unit extinction), 17 seed, 19 noise feature size (engine units).
-#define MAXVOL 64
-#define VS 24
+// canonical repeat and repeated like everything else (their density is periodic in the copy coordinate).  Per volume:
+// the VOL_ slots in scene.h.
 static int FG_ON_ = 0;
-static float VOLP[MAXVOL * VS];
 void st_volumes(int n, const float *p) {
     NVOL = n < MAXVOL ? (n > 0 ? n : 0) : MAXVOL;
     if (NVOL) memcpy(VOLP, p, sizeof(float) * VS * NVOL);
 }
 static float vol_one(const float *Vp, V3 P) {
-    V3 C = V(Vp[1], Vp[2], Vp[3]);
-    float soft = maxf(Vp[10], 0.02f), sc = maxf(Vp[19], 1e-3f), amt = Vp[8];
-    int box = (int)Vp[0] == 1;
-    if (Vp[9] > 0) {                                     // a band across the repeat
-        float dy = (P.y - C.y) / Vp[5], dz = (P.z - C.z) / Vp[6];
+    V3 C = slot3(Vp, VOL_CENTRE);
+    float soft = maxf(Vp[VOL_SOFT], 0.02f), sc = maxf(Vp[VOL_FEATURE], 1e-3f), amt = Vp[VOL_NOISE];
+    int box = (int)Vp[VOL_SHAPE] == 1;
+    if (Vp[VOL_BAND] > 0) {                                     // a band across the repeat
+        float dy = (P.y - C.y) / Vp[VOL_HALF + 1], dz = (P.z - C.z) / Vp[VOL_HALF + 2];
         float q = box ? maxf(fabsf(dy), fabsf(dz)) : sqrtf(dy * dy + dz * dz);
         if (q >= 1) return 0;
         float base = 1 - sstep(1 - soft, 1, q);
-        int per = (int)Vp[9];
+        int per = (int)Vp[VOL_BAND];
         float c = copyc(P);
         // lumps at the feature size, then wisps three times finer eating into the edges (soft, torn, never a ruled line)
-        float n = fbmp(c * per + Vp[17], P.y / sc, P.z / sc, per, 4) * 0.5f + 0.5f;
+        float n = fbmp(c * per + Vp[VOL_SEED], P.y / sc, P.z / sc, per, 4) * 0.5f + 0.5f;
         float m = (1 - amt) + amt * sstep(0.25f, 0.75f, n);
         float d = base * m;
         if (amt > 0) {
-            float n2 = fbmp(c * per * 3 + Vp[17] + 11.3f, P.y * 3 / sc, P.z * 3 / sc, per * 3, 3) * 0.5f + 0.5f;
+            float n2 = fbmp(c * per * 3 + Vp[VOL_SEED] + 11.3f, P.y * 3 / sc, P.z * 3 / sc, per * 3, 3) * 0.5f + 0.5f;
             d -= amt * 0.9f * (1 - base) * (1 - n2) + amt * 0.25f * (1 - n2) * (1 - n);
         }
-        return Vp[7] * clampf(d * (1 + 0.5f * amt), 0, 1);
+        return Vp[VOL_SIGMA] * clampf(d * (1 + 0.5f * amt), 0, 1);
     }
     float c0 = copyc(P) - copyc(C); int k0 = (int)floorf(c0 + 0.5f);
     float dens = 0;
     for (int k = k0 - 1; k <= k0 + 1; k++) {
         V3 Q = shear(P, (float)-k);                       // P moved into the volume's own repeat
-        float dx = (Q.x - C.x) / Vp[4], dy = (Q.y - C.y) / Vp[5], dz = (Q.z - C.z) / Vp[6];
+        float dx = (Q.x - C.x) / Vp[VOL_HALF], dy = (Q.y - C.y) / Vp[VOL_HALF + 1], dz = (Q.z - C.z) / Vp[VOL_HALF + 2];
         float q = box ? maxf(fabsf(dx), maxf(fabsf(dy), fabsf(dz))) : sqrtf(dx * dx + dy * dy + dz * dz);
         if (q >= 1) continue;
         float base = 1 - sstep(1 - soft, 1, q);
-        float n = fbmp((Q.x - C.x) / sc + 37.0f + Vp[17], (Q.y - C.y) / sc, (Q.z - C.z) / sc, 4096, 4) * 0.5f + 0.5f;
+        float n = fbmp((Q.x - C.x) / sc + 37.0f + Vp[VOL_SEED], (Q.y - C.y) / sc, (Q.z - C.z) / sc, 4096, 4) * 0.5f + 0.5f;
         float m = (1 - amt) + amt * sstep(0.25f, 0.75f, n);
         float d = base * m;
         if (amt > 0) {
-            float n2 = fbmp((Q.x - C.x) * 3 / sc + 91.0f + Vp[17], (Q.y - C.y) * 3 / sc, (Q.z - C.z) * 3 / sc, 4096, 3) * 0.5f + 0.5f;
+            float n2 = fbmp((Q.x - C.x) * 3 / sc + 91.0f + Vp[VOL_SEED], (Q.y - C.y) * 3 / sc, (Q.z - C.z) * 3 / sc, 4096, 3) * 0.5f + 0.5f;
             d -= amt * 0.9f * (1 - base) * (1 - n2) + amt * 0.25f * (1 - n2) * (1 - n);
         }
-        dens += Vp[7] * clampf(d * (1 + 0.5f * amt), 0, 1);
+        dens += Vp[VOL_SIGMA] * clampf(d * (1 + 0.5f * amt), 0, 1);
     }
     return dens;
 }
@@ -70,16 +64,16 @@ static float vols_at(V3 P) { float d = 0; for (int i = 0; i < NVOL; i++) d += vo
 static float fog_density(V3 p);
 // the whole medium at P: extinction, scattering (per channel) and emission, per engine unit
 static void medium_at(V3 P, float *sig, V3 *scat, V3 *emis) {
-    float rb = FG_ON_ ? fog_density(P) * FOGP[9] : 0;
-    float s = rb; V3 sc = V(rb * FOGP[10], rb * FOGP[10], rb * FOGP[10]), em = V(0, 0, 0);
+    float rb = FG_ON_ ? fog_density(P) * FOGP[FOG_DENSITY] : 0;
+    float s = rb; V3 sc = V(rb * FOGP[FOG_ALBEDO], rb * FOGP[FOG_ALBEDO], rb * FOGP[FOG_ALBEDO]), em = V(0, 0, 0);
     for (int i = 0; i < NVOL; i++) {
         const float *Vp = VOLP + i * VS;
         float d = vol_one(Vp, P); if (d <= 0) continue;
-        s += d; sc = add(sc, mul(V(Vp[11], Vp[12], Vp[13]), d)); em = add(em, mul(V(Vp[14], Vp[15], Vp[16]), d));
+        s += d; sc = add(sc, mul(slot3(Vp, VOL_ALB), d)); em = add(em, mul(slot3(Vp, VOL_EMIS), d));
     }
     *sig = s; *scat = sc; *emis = em;
 }
-static float medium_sig(V3 P) { return (FG_ON_ ? fog_density(P) * FOGP[9] : 0) + vols_at(P); }
+static float medium_sig(V3 P) { return (FG_ON_ ? fog_density(P) * FOGP[FOG_DENSITY] : 0) + vols_at(P); }
 // optical depth of the shaped volumes along a ray, marched only where the ray is inside a volume's height and depth range
 static float vol_tau(V3 o, V3 d, float L) {
     float tau = 0;
@@ -87,7 +81,8 @@ static float vol_tau(V3 o, V3 d, float L) {
         const float *Vp = VOLP + i * VS;
         float t0 = 0, t1 = L;
         // the slab in y and in z that holds the volume (all its copies share them)
-        float lo[2] = {Vp[2] - Vp[5], Vp[3] - Vp[6]}, hi[2] = {Vp[2] + Vp[5], Vp[3] + Vp[6]}, oo[2] = {o.y, o.z}, dd[2] = {d.y, d.z};
+        float lo[2] = {Vp[VOL_CENTRE + 1] - Vp[VOL_HALF + 1], Vp[VOL_CENTRE + 2] - Vp[VOL_HALF + 2]};
+        float hi[2] = {Vp[VOL_CENTRE + 1] + Vp[VOL_HALF + 1], Vp[VOL_CENTRE + 2] + Vp[VOL_HALF + 2]}, oo[2] = {o.y, o.z}, dd[2] = {d.y, d.z};
         for (int a = 0; a < 2 && t0 < t1; a++) {
             if (fabsf(dd[a]) < 1e-9f) { if (oo[a] < lo[a] || oo[a] > hi[a]) t1 = -1; continue; }
             float ta = (lo[a] - oo[a]) / dd[a], tb = (hi[a] - oo[a]) / dd[a];
@@ -130,7 +125,7 @@ static void fog_cell(float c, float y, float s, float *out) {
         if (t < tw) { P = add(EYEP, mul(d, t)); vdir = d; }
         else {
             V3 Pw = add(EYEP, mul(d, tw)); vdir = V(d.x, -d.y, d.z); P = add(Pw, mul(vdir, t - tw));
-            float cc = fabsf(d.y); Fw = clampf((WP[5] + (1 - WP[5]) * powf(1 - cc, 5)) * WP[4], 0, 1); tint = V(WP[6], WP[7], WP[8]);
+            float cc = fabsf(d.y); Fw = clampf((WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - cc, 5)) * WP[WAT_REFL], 0, 1); tint = slot3(WP, WAT_TINT);
         }
         float sig_t; V3 scat, emis;
         medium_at(P, &sig_t, &scat, &emis);
@@ -140,26 +135,26 @@ static void fog_cell(float c, float y, float s, float *out) {
         V3 Ls = V(0, 0, 0);
         float tau_up = 0;
         if (sig_t > 1e-9f) {
-            float g = FOGP[7], g2 = g * g;
+            float g = FOGP[FOG_G], g2 = g * g;
             if (lum(SUN_C) > 0) {
                 float mu = dot(vr, SUN_D);
                 V3 sd = CW ? cw_dir_vis(P, SUN_D) : r2w(P, SUN_D);
                 V3 tr = shadow_geo(Pm, CW ? SUN_D : sd, 1e9f);
                 // the medium's own shadow toward the sun, and light scattered many times inside it (octaves of
                 // weaker extinction, softer phase, smaller share: dense mist glows instead of going grey)
-                float tau = (FOGP[20] > 0 && (tr.x + tr.y + tr.z) > 0) ? medium_tau(P, sd, FOGP[22], 12) : 0;
-                int oct = (int)FOGP[21];
+                float tau = (FOGP[FOG_SELF_SHADOW] > 0 && (tr.x + tr.y + tr.z) > 0) ? medium_tau(P, sd, FOGP[FOG_SHADOW_LEN], 12) : 0;
+                int oct = (int)FOGP[FOG_OCTAVES];
                 float acc_ph = 0, ea = 1, eb = 1, ec = 1;
                 for (int o = 0; o <= oct; o++) {
                     float go = g * ec, go2 = go * go;
                     float ph = (1 - go2) / (4 * PI * powf(1 + go2 - 2 * go * mu, 1.5f));
-                    ph = (1 - FOGP[11]) * ph + FOGP[11] / (4 * PI);
+                    ph = (1 - FOGP[FOG_ISO]) * ph + FOGP[FOG_ISO] / (4 * PI);
                     acc_ph += eb * ph * expf(-ea * tau);
                     ea *= 0.45f; eb *= 0.55f; ec *= 0.5f;
                 }
                 Ls = mul(vm(SUN_C, tr), acc_ph * dapple_at(Pm));
             }
-            if (FOGP[20] > 0) tau_up = medium_tau(P, V(0, -1, 0), FOGP[22] * 0.5f, 6);
+            if (FOGP[FOG_SELF_SHADOW] > 0) tau_up = medium_tau(P, V(0, -1, 0), FOGP[FOG_SHADOW_LEN] * 0.5f, 6);
             int nl_, all_; const int *ids = lights_near(Pm, &nl_, &all_);
             for (int qq = 0; qq < nl_; qq++) {
                 int li = all_ ? qq : ids[qq];
@@ -181,12 +176,12 @@ static void fog_cell(float c, float y, float s, float *out) {
                     Ls = add(Ls, mul(vm(V(L[4], L[5], L[6]), tr), ph2 * win / maxf(dist * dist, 4 * L[3] * L[3])));
                 }
             }
-            Ls = add(Ls, mul(sky_irr(V(0, -1, 0)), FOGP[8] / (4 * PI) * 4 * expf(-0.6f * tau_up)));
-            if (FOGP[15] + FOGP[16] + FOGP[17] > 0) {          // a broad glow low in the sky, toward the sun's azimuth
+            Ls = add(Ls, mul(sky_irr(V(0, -1, 0)), FOGP[FOG_SKY_LIGHT] / (4 * PI) * 4 * expf(-0.6f * tau_up)));
+            if (FOGP[FOG_GLOW] + FOGP[FOG_GLOW + 1] + FOGP[FOG_GLOW + 2] > 0) {          // a broad glow low in the sky, toward the sun's azimuth
                 V3 gd = nrm(V(SUN_D.x, 0, SUN_D.z));
-                float mu3 = dot(vdir, gd), g3 = FOGP[18], g32 = g3 * g3;
+                float mu3 = dot(vdir, gd), g3 = FOGP[FOG_GLOW_G], g32 = g3 * g3;
                 float ph3 = (1 - g32) / (4 * PI * powf(1 + g32 - 2 * g3 * mu3, 1.5f));
-                Ls = add(Ls, mul(V(FOGP[15], FOGP[16], FOGP[17]), ph3));
+                Ls = add(Ls, mul(slot3(FOGP, FOG_GLOW), ph3));
             }
             Ls = add(vm(vm(Ls, tint), mul(scat, Fw)), vm(emis, mul(tint, Fw)));
         }

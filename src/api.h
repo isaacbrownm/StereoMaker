@@ -45,7 +45,7 @@ int st_geometry(int ntri, const float *tri, const float *tnrm, const int *tmat, 
     HAS_GLASS = 0;
     for (int p = 0; p < NPRIM; p++) {
         for (int a = 0; a < 3; a++) { bmn[a] = fminf(bmn[a], PB_MN[p * 3 + a]); bmx[a] = fmaxf(bmx[a], PB_MX[p * 3 + a]); }
-        if (PF[p] & 2) HAS_GLASS = 1;
+        if (PF[p] & ST_F_GLASS) HAS_GLASS = 1;
     }
     for (int a = 0; a < 3; a++) {                       // padded: a flat scene (one ground plane) still has a slab
         float pad = 1.0f + 1e-4f * (bmx[a] - bmn[a]);
@@ -61,7 +61,7 @@ int st_geometry(int ntri, const float *tri, const float *tnrm, const int *tmat, 
     // how far the canonical scene reaches in copy units
     CEXT = 0.5f;
     for (int p = 0; p < NPRIM; p++) {
-        if (PF[p] & 16) continue;                       // clipped to its repeat: never reaches past its edges
+        if (PF[p] & ST_F_CLIP) continue;                       // clipped to its repeat: never reaches past its edges
         if (p < NTRI) {
             const float *t = tri + p * 9;
             for (int q = 0; q < 3; q++) CEXT = maxf(CEXT, fabsf(t[q * 3] / (A * maxf(t[q * 3 + 2], 1.0f))));
@@ -92,7 +92,7 @@ int st_visible_geometry(int ntri, const float *tri, int nsph, const float *sph) 
         const float *t = tri + (size_t)i * 9; float *o = TVV + (size_t)i * 9;
         for (int a = 0; a < 3; a++) { o[a] = t[a]; o[3 + a] = t[3 + a] - t[a]; o[6 + a] = t[6 + a] - t[a]; }
         for (int q = 0; q < 3; q++) for (int a = 0; a < 3; a++) { bmn[a] = fminf(bmn[a], t[q * 3 + a] - 1); bmx[a] = fmaxf(bmx[a], t[q * 3 + a] + 1); }
-        if (!(PF[i] & 16)) for (int q = 0; q < 3; q++) cext = maxf(cext, fabsf(t[q * 3] / (A * maxf(t[q * 3 + 2], 1.0f))) + 0.02f);
+        if (!(PF[i] & ST_F_CLIP)) for (int q = 0; q < 3; q++) cext = maxf(cext, fabsf(t[q * 3] / (A * maxf(t[q * 3 + 2], 1.0f))) + 0.02f);
     }
     if (SPHV) for (int i = 0; i < NSPH; i++) {
         const float *c = SPHV + (size_t)i * 4;
@@ -144,7 +144,7 @@ int st_texture_add(int w, int h, const unsigned char *rgba) {
 void st_bounds(float *out) { for (int a = 0; a < 3; a++) { out[a] = BMIN[a]; out[3 + a] = BMAX[a]; } out[6] = CEXT; }
 void st_materials(int n, const float *m) {
     free(MAT); NMAT = n; MAT = malloc(sizeof(float) * MS * n); memcpy(MAT, m, sizeof(float) * MS * n);
-    PHANTOM = 0; for (int i = 0; i < n; i++) if (MAT[(size_t)i * MS + 48] > 0) PHANTOM = 1;
+    PHANTOM = 0; for (int i = 0; i < n; i++) if (MAT[(size_t)i * MS + MAT_PHANTOM] > 0) PHANTOM = 1;
 }
 void st_sun(const float *dir, float ang_radius, const float *col) {
     SUN_D = nrm(V(dir[0], dir[1], dir[2])); SUN_COS = cosf(ang_radius); SUN_TAN = tanf(ang_radius); SUN_C = V(col[0], col[1], col[2]);
@@ -276,9 +276,9 @@ void st_render_aux(int y0, int y1, int OSX, int OSY, float *rgb, float *sep, flo
                 do_row(ys, OSX, S, C, SEP, hash32((uint32_t)(y * 64 + j) * 2246822519u + 7u), FT, MC, MN, AA_EDGE, edge, ec, es, SB, CBk);
                 for (int i = 0; i < W * OSX; i++) {
                     int x = i / OSX;
-                    if (SEP2BUF) s2acc[x] += SB[i].kind != 255 ? (S[i].al > 0.5f ? S[i].sep : SB[i].sep) : S[i].sep;
-                    if (VARBUF && (samp_optic(&S[i]) || SB[i].kind != 255)) vacc[x] += 1000.0f;       // v27: optics (and sheer: two depths) keep each repeat's own view, as lustre does
-                    else if (VARBUF && ((OVARY && (S[i].kind == 1 || S[i].kind == 2) && S[i].obj >= 0 && S[i].obj < NOBJ_P && OVARY[S[i].obj]) || samp_varies(&S[i])))
+                    if (SEP2BUF) s2acc[x] += SB[i].kind != SK_NONE ? (S[i].al > 0.5f ? S[i].sep : SB[i].sep) : S[i].sep;
+                    if (VARBUF && (samp_optic(&S[i]) || SB[i].kind != SK_NONE)) vacc[x] += 1000.0f;       // v27: optics (and sheer: two depths) keep each repeat's own view, as lustre does
+                    else if (VARBUF && ((OVARY && (S[i].kind == SK_SURF || S[i].kind == SK_MIRROR) && S[i].obj >= 0 && S[i].obj < NOBJ_P && OVARY[S[i].obj]) || samp_varies(&S[i])))
                         vacc[x] += samp_lustre(&S[i]) ? 1000.0f : 1.0f;   // v24: lustre marks 1000
                     if (AA_EDGE > 0 && edge[x]) {                 // an edge pixel: its finer samples, once
                         if (i % OSX) continue;

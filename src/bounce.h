@@ -54,12 +54,12 @@ static V3 gi_path(V3 o, V3 d, int maxb, Rng *rng) {
             if (d.y > 1e-6f) tw = (WY - o.y) / d.y;
         }
         Hit h;
-        if (!world_trace(o, d, 0, minf(AO_RANGE, minf(1e9f, tw)), 0, &h)) {      // ao_range: farther counts as open sky
+        if (!world_trace(o, d, 0, minf(AO_RANGE, minf(1e9f, tw)), ST_CLOSEST, &h)) {      // ao_range: farther counts as open sky
             if (tw < 1e29f && tw <= AO_RANGE) {                                             // the water: a mirror, with light from below
                 V3 Pw = add(o, mul(d, tw));
-                float F = clampf((WP[5] + (1 - WP[5]) * powf(1 - d.y, 5)) * WP[4], 0, 1);
-                Ls = add(Ls, vm(thr, mul(V(WP[9], WP[10], WP[11]), (1 - F) * 0.6f)));
-                thr = vm(thr, mul(V(WP[6], WP[7], WP[8]), F));
+                float F = clampf((WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - d.y, 5)) * WP[WAT_REFL], 0, 1);
+                Ls = add(Ls, vm(thr, mul(slot3(WP, WAT_BODY), (1 - F) * 0.6f)));
+                thr = vm(thr, mul(slot3(WP, WAT_TINT), F));
                 o = add(Pw, V(0, -eps_at(Pw), 0)); d = V(d.x, -d.y, d.z);
                 maxb += (b < 8);                                          // a mirror does not use up a bounce
                 continue;
@@ -72,10 +72,10 @@ static V3 gi_path(V3 o, V3 d, int maxb, Rng *rng) {
         Geo g; hit_geo(h.prim, h.u, h.v, h.copy, P, &g);
         V3 Vw = mul(d, -1), Vv = w2r(P, Vw);
         MatS m; V3 Nw; mat_eval(g.mat, &g, &m, &Nw, Vw);
-        if (m.type == 2) { if (!emitter_backed(P)) Ls = add(Ls, vm(thr, m.emis)); break; }
+        if (m.type == MT_EMIT) { if (!emitter_backed(P)) Ls = add(Ls, vm(thr, m.emis)); break; }
         V3 N, Ng; real_normals(&g, Nw, &N, &Ng);
         V3 Ngw = g.Ng; float e = eps_at(P);
-        if (m.type == 1) {                                                // glass: reflect or refract, by Fresnel
+        if (m.type == MT_GLASS) {                                                // glass: reflect or refract, by Fresnel
             V3 dr = mul(Vv, -1);
             int entering = dot(dr, Ng) < 0;
             V3 n = entering ? N : mul(N, -1);
@@ -96,7 +96,7 @@ static V3 gi_path(V3 o, V3 d, int maxb, Rng *rng) {
         if (dot(Ng, Vv) < 0) { Ng = mul(Ng, -1); N = mul(N, -1); }
         if (dot(Ngw, Vw) < 0) Ngw = mul(Ngw, -1);
         if (dot(N, Vv) < 0.02f) N = nrm(add(N, mul(Vv, 0.02f - dot(N, Vv))));
-        if (m.type == 3) {                                                // a mirror surface: like the water
+        if (m.type == MT_MIRROR) {                                                // a mirror surface: like the water
             Mir mr = mirror_of(g.mat, P.y); float F = mirror_F(&mr, Vv, N);
             Ls = add(Ls, vm(thr, mul(vm(mr.body, sky_irr(V(0, -1, 0))), 1 - F)));
             thr = vm(thr, mul(mr.tint, F));
@@ -167,13 +167,13 @@ static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng) {
     V3 N, Ng; real_normals(g, Nw, &N, &Ng);
     V3 Ngw = g->Ng;
     if (depth == 0) { AUX_IND = V(0, 0, 0); AUX_ALB = V(0, 0, 0); AUX_N = Ng; REC_RO = -1; }
-    if (m.type == 2) return m.emis;
+    if (m.type == MT_EMIT) return m.emis;
     float ksgn = dot(Ng, Vv) < 0 ? -1.0f : 1.0f;            // seen from behind, a convex face is a concave mirror
-    if (dot(Ng, Vv) < 0 && m.type != 1) { Ng = mul(Ng, -1); N = mul(N, -1); }
-    if (dot(Ngw, Vw) < 0 && m.type != 1) Ngw = mul(Ngw, -1);
-    if (dot(N, Vv) < 0.02f && m.type != 1) N = nrm(add(N, mul(Vv, 0.02f - dot(N, Vv))));
+    if (dot(Ng, Vv) < 0 && m.type != MT_GLASS) { Ng = mul(Ng, -1); N = mul(N, -1); }
+    if (dot(Ngw, Vw) < 0 && m.type != MT_GLASS) Ngw = mul(Ngw, -1);
+    if (dot(N, Vv) < 0.02f && m.type != MT_GLASS) N = nrm(add(N, mul(Vv, 0.02f - dot(N, Vv))));
     float e = eps_at(P);
-    if (m.type == 1) {        // glass: Fresnel split, refraction, absorption inside
+    if (m.type == MT_GLASS) {        // glass: Fresnel split, refraction, absorption inside
         V3 I = mul(Vv, -1);
         int entering = dot(I, Ng) < 0;
         V3 n = entering ? N : mul(N, -1);
@@ -229,7 +229,7 @@ static V3 shade(const Geo *g, V3 Vv, int depth, Rng *rng) {
         }
         return add(out, m.emis);
     }
-    if (m.type == 3) {        // a mirror surface met by a secondary ray: a plain mirror over its body colour
+    if (m.type == MT_MIRROR) {        // a mirror surface met by a secondary ray: a plain mirror over its body colour
         Mir mr = mirror_of(g->mat, P.y);
         V3 under = vm(mr.body, sky_irr(V(0, -1, 0)));
         if (depth > 7) return under;

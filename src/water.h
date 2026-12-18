@@ -3,41 +3,41 @@
 // coordinate), so a rippled reflection still matches in every repeat at the depth of its virtual image.
 static V3 water_normal(float u, float y) {
     // u: copy coordinate of the virtual point (period 1); y: picture row.  Ripples are laid out in true depth along
-    // the water (wavelength WP[2] world units) and fade out where they would be finer than a few picture rows.
+    // the water (wavelength WAT_WAVELEN world units) and fade out where they would be finer than a few picture rows.
     float dy = y - YH; if (dy < 0.25f) dy = 0.25f;
     float zw = WY * D / dy;                              // D + Z of the water seen at this row
-    float q = zw / WP[2];
-    float rows_per_wave = WP[2] * dy * dy / (WY * D);
+    float q = zw / WP[WAT_WAVELEN];
+    float rows_per_wave = WP[WAT_WAVELEN] * dy * dy / (WY * D);
     float fadek = sstep(1.5f, 5.0f, rows_per_wave);
     if (fadek <= 0) return V(0, -1, 0);
-    float a = fbmp(u * WP[3], q * 0.5f, 0.5f, (int)WP[3], 3);
-    float b = fbmp(u * WP[3] + 17.3f, q * 0.25f, 3.7f, (int)WP[3], 2);
+    float a = fbmp(u * WP[WAT_CELLS], q * 0.5f, 0.5f, (int)WP[WAT_CELLS], 3);
+    float b = fbmp(u * WP[WAT_CELLS] + 17.3f, q * 0.25f, 3.7f, (int)WP[WAT_CELLS], 2);
     float band = sinf(q * 6.2831f + a * 6.0f);
-    // wind patches: some stretches lie glassy calm, others are roughened (WP[12] how much, WP[13] their size)
+    // wind patches: some stretches lie glassy calm, others are roughened (WAT_WIND how much, WAT_WIND_FREQ how fine)
     float amp = 1.0f;
-    if (WP[12] > 0) {
-        int pc = (int)WP[3] / 2 > 0 ? (int)WP[3] / 2 : 1;
-        float pn = fbmp(u * pc + 7.1f, q * WP[13], 1.3f, pc, 3) * 0.5f + 0.5f;
-        amp = 1 - WP[12] * sstep(0.3f, 0.62f, pn);
+    if (WP[WAT_WIND] > 0) {
+        int pc = (int)WP[WAT_CELLS] / 2 > 0 ? (int)WP[WAT_CELLS] / 2 : 1;
+        float pn = fbmp(u * pc + 7.1f, q * WP[WAT_WIND_FREQ], 1.3f, pc, 3) * 0.5f + 0.5f;
+        amp = 1 - WP[WAT_WIND] * sstep(0.3f, 0.62f, pn);
     }
-    float rz = WP[0] * fadek * amp * (0.55f * band + 0.9f * a);
-    float rx = WP[1] * fadek * amp * b;
+    float rz = WP[WAT_RIPPLE_Z] * fadek * amp * (0.55f * band + 0.9f * a);
+    float rx = WP[WAT_RIPPLE_X] * fadek * amp * b;
     // micro ripples (a sixth of the wavelength): they soften and shimmer the reflections like real water
-    if (WP[14] > 0) {
+    if (WP[WAT_MICRO] > 0) {
         float fk2 = sstep(1.5f, 5.0f, rows_per_wave / 6.0f) * (0.35f + 0.65f * amp);
         if (fk2 > 0) {
-            int c6 = (int)WP[3] * 6;
-            rz += WP[14] * fk2 * fbmp(u * c6 + 3.3f, q * 3.0f, 9.1f, c6, 2);
-            rx += WP[14] * 0.7f * fk2 * fbmp(u * c6 + 11.7f, q * 2.0f, 2.2f, c6, 2);
+            int c6 = (int)WP[WAT_CELLS] * 6;
+            rz += WP[WAT_MICRO] * fk2 * fbmp(u * c6 + 3.3f, q * 3.0f, 9.1f, c6, 2);
+            rx += WP[WAT_MICRO] * 0.7f * fk2 * fbmp(u * c6 + 11.7f, q * 2.0f, 2.2f, c6, 2);
         }
     }
     return nrm(V(rx, -1, rz));
 }
 static V3 water_color(V3 I, V3 Nw, V3 Lrefl) {
     float c = fabsf(dot(I, Nw));
-    float F = WP[5] + (1 - WP[5]) * powf(1 - c, 5);
-    F = clampf(F * WP[4], 0, 1);
-    V3 tint = V(WP[6], WP[7], WP[8]), body = V(WP[9], WP[10], WP[11]);
+    float F = WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - c, 5);
+    F = clampf(F * WP[WAT_REFL], 0, 1);
+    V3 tint = slot3(WP, WAT_TINT), body = slot3(WP, WAT_BODY);
     V3 under = vm(body, sky_irr(V(0, -1, 0)));
     return add(mul(vm(Lrefl, tint), F), mul(under, 1 - F));
 }
@@ -46,7 +46,7 @@ static V3 water_color(V3 I, V3 Nw, V3 Lrefl) {
 // ------------------------------------------------------------------------------------------------------------------
 // per-sample records
 typedef struct {
-    unsigned char kind;     // 0 sky, 1 surface, 2 mirror of geometry, 3 mirror of sky, 4 floating on the water
+    unsigned char kind;     // SK_ (scene.h): sky, surface, mirror of geometry, mirror of sky, floating on the water
     int mm; float my;       // which mirror (-1: the water; else a mirror material) and its height
     int obj, m; float sep, x0;
     int prim, copy; float u, v;
@@ -74,9 +74,7 @@ static inline float pwin(float c) {             // partition-of-unity weight for
 // below which they keep that size.  Floating things gather along the banks and around what stands in the water
 // (wind, drift and the meniscus attraction of the 'Cheerios effect', Vella & Mahadevan 2005), and a ring of foam
 // clings where a trunk or post pierces the water: the line where its reflection begins.
-// WP: 17 coverage, 18 piece size (engine units), 19-21 colour, 22 type (0 pads, 1 foam lace, 2 leaves, 3 flecks),
-// 23 gather near shores, 24 its reach, 25 seed, 26 smallest piece (picture px), 27 contact ring width, 28 reflection
-// blur (radians), 29-31 second colour, 32-34 foam ring colour, 35 sheen (roughness of the pieces), 36 patchiness
+// (WP slots WAT_COVER .. WAT_PATCHY in scene.h)
 static inline uint32_t hcell(int cx, int cy, uint32_t sd) { return hash32((uint32_t)cx * 73856093u ^ (uint32_t)cy * 19349663u ^ sd); }
 // nearest point of a jittered grid periodic in x (px cells): its distance (in a per-cell rotated, stretched frame when
 // st > 1: leaves), the next nearest, and the cell's hash
@@ -97,31 +95,31 @@ static float wcell(float x, float y, int px, uint32_t sd, float st, uint32_t *hc
 // depth coordinate along the water, in pieces: isotropic near, then held at two picture rows a piece where the water
 // foreshortens to slivers (continuous, with a continuous slope)
 static float wsurf_q(float zw) {
-    float S = maxf(WP[18], 1e-3f), rmin = 2.0f, zc = sqrtf(S * WY * D / rmin);
+    float S = maxf(WP[WAT_PIECE], 1e-3f), rmin = 2.0f, zc = sqrtf(S * WY * D / rmin);
     return zw < zc ? zw / S : zc / S + (WY * D / rmin) * (1 / zc - 1 / zw);
 }
 // the floating layer at copy coordinate u, depth zw (= D + z), with extra coverage ex: >= 0 inside a piece
 static float wsurf_val(float u, float zw, float ex, uint32_t *hc) {
     float z = zw - D; if (z <= 1) { *hc = 0; return -1; }
-    float S = maxf(WP[18], 1e-3f), sep = E * z / zw;
-    float n = minf(A * z / S, sep / maxf(WP[26], 1.0f)); if (n < 1) n = 1;
+    float S = maxf(WP[WAT_PIECE], 1e-3f), sep = E * z / zw;
+    float n = minf(A * z / S, sep / maxf(WP[WAT_PIECE_MIN], 1.0f)); if (n < 1) n = 1;
     float L = log2f(n); if (L > 12) L = 12;
     int k = (int)floorf(L); float fr = L - k; fr = fr * fr * (3 - 2 * fr);
-    int type = (int)WP[22]; uint32_t sd = hash32((uint32_t)(WP[25] * 977.0f) + 17u);
+    int type = (int)WP[WAT_PIECE_TYPE]; uint32_t sd = hash32((uint32_t)(WP[WAT_SEED] * 977.0f) + 17u);
     float q = wsurf_q(zw), out = 0, wb = -1;
     for (int j = 0; j < 2; j++) {
         float w = j ? fr : 1 - fr; if (w <= 1e-4f) continue;
         int per = 1 << (k + j);
         float qx = u * per, qy = q;
         int pc = per / 4 > 0 ? per / 4 : 1;
-        float cl = fbmp(u * pc + 3.1f, q * pc / (float)per, WP[25] + 5.3f, pc, 3) * 0.5f + 0.5f;
-        float cov = WP[17] * (1 - WP[36] + WP[36] * (0.3f + 1.7f * sstep(0.38f, 0.72f, cl))) * (1 - 0.5f * sstep(0.8f, 0.97f, sep / E)) + ex;
+        float cl = fbmp(u * pc + 3.1f, q * pc / (float)per, WP[WAT_SEED] + 5.3f, pc, 3) * 0.5f + 0.5f;
+        float cov = WP[WAT_COVER] * (1 - WP[WAT_PATCHY] + WP[WAT_PATCHY] * (0.3f + 1.7f * sstep(0.38f, 0.72f, cl))) * (1 - 0.5f * sstep(0.8f, 0.97f, sep / E)) + ex;
         uint32_t h; float f2, d1, v;
         if (type == 1) {                                    // foam: lace along the cell borders, combed across the wind
             d1 = wcell(qx, qy * 1.8f, per, sd, 1, &h, &f2);
             float bord = f2 - d1, wd = 0.22f * minf(cov, 1.2f);
             v = (wd - bord) * 2.0f;
-            float sp = fbmp(qx * 2.0f, qy * 3.0f, WP[25] + 1.7f, per * 2, 2) * 0.5f + 0.5f;    // torn, never a ruled net
+            float sp = fbmp(qx * 2.0f, qy * 3.0f, WP[WAT_SEED] + 1.7f, per * 2, 2) * 0.5f + 0.5f;    // torn, never a ruled net
             v -= 0.25f * (1 - sp);
         } else {
             float st = type == 2 ? 2.4f : 1.0f, gx = type == 3 ? 2.0f : 1.0f;
@@ -139,34 +137,34 @@ static float wsurf_val(float u, float zw, float ex, uint32_t *hc) {
 // how close the nearest thing standing in the water is to canonical water point Q (6 short level rays just above it):
 // 1 at contact, 0 beyond the reach; *dmin its distance
 static float wsurf_shore(V3 Q, float *dmin) {
-    float reach = maxf(WP[24], WP[27]), best = reach;
+    float reach = maxf(WP[WAT_GATHER_REACH], WP[WAT_RING]), best = reach;
     if (reach <= 0) { *dmin = 1e30f; return 0; }
-    V3 o = V(Q.x, WY - maxf(0.25f * WP[18], eps_at(Q) * 4), Q.z);
+    V3 o = V(Q.x, WY - maxf(0.25f * WP[WAT_PIECE], eps_at(Q) * 4), Q.z);
     for (int i = 0; i < 6; i++) {
         float a = i * (PI / 3) + 0.3f; V3 d = V(cosf(a), 0, sinf(a));
-        Hit h; if (world_trace(o, d, 0, best, 0, &h) && h.t < best) best = h.t;
+        Hit h; if (world_trace(o, d, 0, best, ST_CLOSEST, &h) && h.t < best) best = h.t;
     }
     *dmin = best < reach ? best : 1e30f;
-    return WP[24] > 0 ? clampf(1 - best / WP[24], 0, 1) : 0;
+    return WP[WAT_GATHER_REACH] > 0 ? clampf(1 - best / WP[WAT_GATHER_REACH], 0, 1) : 0;
 }
-// is there a floating piece at water point Pw?  Fills the sample (kind 4) and returns 1 if so
+// is there a floating piece at water point Pw?  Fills the sample (SK_FLOAT) and returns 1 if so
 static int wsurf_at(V3 Pw, Samp *s) {
-    if (WP[17] <= 0 && WP[23] <= 0 && WP[27] <= 0) return 0;
+    if (WP[WAT_COVER] <= 0 && WP[WAT_GATHER] <= 0 && WP[WAT_RING] <= 0) return 0;
     float u = copyc(Pw), zw = Pw.z + D; int m = (int)floorf(u + 0.5f);
     uint32_t hc = 0; int ring = 0;
-    float v = WP[17] > 0 ? wsurf_val(u, zw, 0, &hc) : -1;
-    if (v < 0 && (WP[23] > 0 || WP[27] > 0)) {
-        int maybe = WP[27] > 0;
-        if (!maybe && WP[23] > 0) { uint32_t h2; maybe = wsurf_val(u, zw, WP[23], &h2) >= 0; }
+    float v = WP[WAT_COVER] > 0 ? wsurf_val(u, zw, 0, &hc) : -1;
+    if (v < 0 && (WP[WAT_GATHER] > 0 || WP[WAT_RING] > 0)) {
+        int maybe = WP[WAT_RING] > 0;
+        if (!maybe && WP[WAT_GATHER] > 0) { uint32_t h2; maybe = wsurf_val(u, zw, WP[WAT_GATHER], &h2) >= 0; }
         if (maybe) {
             int vo = VOFF; VOFF = vo + m;                       // v23: the probe stands in copy 0 for copy m - see copy m's things
             float dmin, g = wsurf_shore(shear(Pw, (float)-m), &dmin);
             VOFF = vo;
-            if (WP[27] > 0 && dmin < WP[27]) {                  // the foam ring where something pierces the water
-                float fr = fbmp(u * 64.0f, zw / maxf(WP[27], 1e-3f), WP[25] + 2.2f, 64, 2) * 0.5f + 0.5f;
-                if (dmin < WP[27] * (0.45f + 0.8f * fr)) { ring = 1; v = 1 - dmin / WP[27]; hc = hash32((uint32_t)(dmin * 997.0f)); }
+            if (WP[WAT_RING] > 0 && dmin < WP[WAT_RING]) {                  // the foam ring where something pierces the water
+                float fr = fbmp(u * 64.0f, zw / maxf(WP[WAT_RING], 1e-3f), WP[WAT_SEED] + 2.2f, 64, 2) * 0.5f + 0.5f;
+                if (dmin < WP[WAT_RING] * (0.45f + 0.8f * fr)) { ring = 1; v = 1 - dmin / WP[WAT_RING]; hc = hash32((uint32_t)(dmin * 997.0f)); }
             }
-            if (!ring && g > 0) v = wsurf_val(u, zw, WP[23] * g * g, &hc);
+            if (!ring && g > 0) v = wsurf_val(u, zw, WP[WAT_GATHER] * g * g, &hc);
         }
     }
     if (v < 0) return 0;
@@ -174,12 +172,12 @@ static int wsurf_at(V3 Pw, Samp *s) {
         // v27: a floating piece seen from afar is a sliver a fraction of a pixel high (the water runs away at a grazing
         // angle): the few samples that land on one showed as dark specks along the horizon.  Pieces thin out as their
         // height on the picture falls under a pixel (each by its own die, so the rest stay whole)
-        float z = maxf(zw - D, 1.0f), S = maxf(WP[18], 1e-3f), sp = E * z / zw;
-        float n = minf(A * z / S, sp / maxf(WP[26], 1.0f)); if (n < 1) n = 1;
+        float z = maxf(zw - D, 1.0f), S = maxf(WP[WAT_PIECE], 1e-3f), sp = E * z / zw;
+        float n = minf(A * z / S, sp / maxf(WP[WAT_PIECE_MIN], 1.0f)); if (n < 1) n = 1;
         float hpx = A * z / n * fabsf(WY - EYEP.y) * D / (zw * zw);
         if (hpx < 1.2f && ((hash32(hc ^ 0x9e3779b9u) >> 8) & 0xffff) * (1.0f / 65536.0f) >= sstep(0.35f, 1.2f, hpx)) return 0;
     }
-    s->kind = 4; s->obj = -2; s->P = Pw; s->m = m;
+    s->kind = SK_FLOAT; s->obj = -2; s->P = Pw; s->m = m;
     s->sep = sepZ(Pw.z); s->x0 = projx(shear(Pw, (float)-m));
     s->prim = (int)(hc & 0x7fffffff); s->copy = ring; s->u = v; s->v = 0;
     return 1;
@@ -189,19 +187,19 @@ static V3 shade_wsurf(const Samp *s, Rng *rng) {
     float c0 = copyc(Q), zw = Q.z + D;
     uint32_t h = (uint32_t)s->prim, h2 = hash32(h ^ 0x51ed27u);
     float t = (h2 & 0xffff) / 65536.0f, b = 0.72f + 0.56f * ((h2 >> 16) & 0xff) / 255.0f;
-    V3 alb = mul(mix3(V(WP[19], WP[20], WP[21]), V(WP[29], WP[30], WP[31]), t * t), b);
+    V3 alb = mul(mix3(slot3(WP, WAT_PIECE_COL), slot3(WP, WAT_PIECE_COL2), t * t), b);
     // grain inside a piece (veins, crumpled foam) fixed to the surface, at a quarter of its size
-    float S = maxf(WP[18], 1e-3f), q = wsurf_q(zw);
-    float n = minf(A * (zw - D) / S, s->sep / maxf(WP[26], 1.0f)); int per = 1; while (per < n && per < 4096) per <<= 1;
-    float gr = fbmp(c0 * per * 4.0f + 7.7f, q * 4.0f, WP[25], per * 4, 2);
+    float S = maxf(WP[WAT_PIECE], 1e-3f), q = wsurf_q(zw);
+    float n = minf(A * (zw - D) / S, s->sep / maxf(WP[WAT_PIECE_MIN], 1.0f)); int per = 1; while (per < n && per < 4096) per <<= 1;
+    float gr = fbmp(c0 * per * 4.0f + 7.7f, q * 4.0f, WP[WAT_SEED], per * 4, 2);
     alb = mul(alb, 0.82f + 0.36f * (gr * 0.5f + 0.5f));
     float rim = sstep(0.0f, 0.18f, s->u);                  // edges sit low in the water: wet and darker
     alb = mul(alb, 0.62f + 0.38f * rim);
-    if (s->copy == 1) alb = mul(V(WP[32], WP[33], WP[34]), 0.75f + 0.5f * (gr * 0.5f + 0.5f));
-    if ((int)WP[22] == 1 && s->copy != 1) alb = mul(alb, 0.8f + 0.4f * rim);
+    if (s->copy == 1) alb = mul(slot3(WP, WAT_RING_COL), 0.75f + 0.5f * (gr * 0.5f + 0.5f));
+    if ((int)WP[WAT_PIECE_TYPE] == 1 && s->copy != 1) alb = mul(alb, 0.8f + 0.4f * rim);
     MatS m; memset(&m, 0, sizeof m);
     m.alb = V(clampf(alb.x, 0, 0.95f), clampf(alb.y, 0, 0.95f), clampf(alb.z, 0, 0.95f));
-    m.rough = WP[35] > 0 ? WP[35] : 0.45f; m.metal = 0; m.f0 = 0.04f; m.type = 0; m.ior = 1.4f;
+    m.rough = WP[WAT_SHEEN] > 0 ? WP[WAT_SHEEN] : 0.45f; m.metal = 0; m.f0 = 0.04f; m.type = MT_STD; m.ior = 1.4f;
     V3 N = V(0, -1, 0);
     V3 out = V(0, 0, 0), gsum = V(0, 0, 0); float ws = 0;
     for (int k = -1; k <= 1; k++) {
@@ -285,15 +283,15 @@ static V3 shade_mirror(const Samp *s, float y, Rng *rng) {
         Rng r2_ = *rng;
         AUX_IND = AUX_ALB = AUX_N = V(0, 0, 0);
         V3 L;
-        if (water && WP[28] > 0) {
-            // a little roughness: every ray strays by about WP[28] radians, so the blur grows with the distance the
+        if (water && WP[WAT_BLUR] > 0) {
+            // a little roughness: every ray strays by about WAT_BLUR radians, so the blur grows with the distance the
             // reflected light travels - sharp where a trunk meets the water, softening up the reflection (contact
             // hardening).  Rays stray more across (dx) than along the view, as on wind-ruffled water.
             int nb = 3; L = V(0, 0, 0); float o1 = rnd(&r2_), o2 = rnd(&r2_);
             V3 ai_ = V(0, 0, 0), aa_ = V(0, 0, 0), an_ = V(0, 0, 0);
             for (int b = 0; b < nb; b++) {
                 float uu, vv; r2(b, o1, o2, &uu, &vv);
-                float rr = WP[28] * sqrtf(-2 * logf(maxf(1 - uu, 1e-4f))) * 0.7f, ph = 6.2831853f * vv;
+                float rr = WP[WAT_BLUR] * sqrtf(-2 * logf(maxf(1 - uu, 1e-4f))) * 0.7f, ph = 6.2831853f * vv;
                 V3 rj = nrm(V(rd.x + rr * cosf(ph), rd.y, rd.z + 0.5f * rr * sinf(ph)));
                 if (sg < 0) { if (rj.y > -0.002f) rj.y = -0.002f; } else { if (rj.y < 0.002f) rj.y = 0.002f; }
                 VIS_FIRST = CW; L = add(L, trace_rad(add(Pw, V(0, sg * eps_at(Pw), 0)), nrm(rj), 0, &r2_, 0));
@@ -302,22 +300,22 @@ static V3 shade_mirror(const Samp *s, float y, Rng *rng) {
             L = mul(L, 1.0f / nb); AUX_IND = mul(ai_, 1.0f / nb); AUX_ALB = mul(aa_, 1.0f / nb); AUX_N = an_;
         } else { VIS_FIRST = CW; L = trace_rad(add(Pw, V(0, sg * eps_at(Pw), 0)), rd, 0, &r2_, 0); }
         out = add(out, mul(water ? water_color(I, Nw, L) : mirror_color(&mr, I, Nw, L), w)); ws += w;
-        if (water && (WP[15] > 0 || WP[16] > 0)) {
+        if (water && (WP[WAT_GLINT_ROUGH] > 0 || WP[WAT_GLOW] > 0)) {
             // light falling on the water itself: glints of the sun and the lamps on the ripples (a glossy lobe of
-            // roughness WP[15]: they stretch into glitter paths and shimmering columns) and the murky body glowing
-            // where it is lit (WP[16]).  The mirror above carries the sharp reflections; this the light.
+            // roughness WAT_GLINT_ROUGH: they stretch into glitter paths and shimmering columns) and the murky body glowing
+            // where it is lit (WAT_GLOW).  The mirror above carries the sharp reflections; this the light.
             MatS mw; memset(&mw, 0, sizeof mw);
-            float cF = fabsf(dot(I, Nw)), Fw = clampf((WP[5] + (1 - WP[5]) * powf(1 - cF, 5)) * WP[4], 0, 1);
-            mw.alb = mul(V(WP[9], WP[10], WP[11]), WP[16] * (1 - Fw) * 3.0f);
-            mw.rough = WP[15] > 0 ? WP[15] : 1.0f; mw.metal = 0; mw.f0 = WP[15] > 0 ? WP[5] * WP[4] : 0; mw.type = 0; mw.ior = 1.33f;
+            float cF = fabsf(dot(I, Nw)), Fw = clampf((WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - cF, 5)) * WP[WAT_REFL], 0, 1);
+            mw.alb = mul(slot3(WP, WAT_BODY), WP[WAT_GLOW] * (1 - Fw) * 3.0f);
+            mw.rough = WP[WAT_GLINT_ROUGH] > 0 ? WP[WAT_GLINT_ROUGH] : 1.0f; mw.metal = 0; mw.f0 = WP[WAT_GLINT_ROUGH] > 0 ? WP[WAT_F0] * WP[WAT_REFL] : 0; mw.type = MT_STD; mw.ior = 1.33f;
             V3 Vw_ = mul(I, -1);
             Rng r3_ = *rng;
             V3 Ld = direct(&mw, cw_real(Pw), Nw, V(0, -1, 0), V(0, -1, 0), Vw_, Vw_, NS_SUN, NS_LIGHT, &r3_);
-            out = add(out, mul(vm(Ld, V(WP[6], WP[7], WP[8])), w));
+            out = add(out, mul(vm(Ld, slot3(WP, WAT_TINT)), w));
         }
         // the water passes the reflected point's bounce light on, scaled like the rest of its light
         float F; V3 tint;
-        if (water) { float cF = fabsf(dot(I, Nw)); F = clampf((WP[5] + (1 - WP[5]) * powf(1 - cF, 5)) * WP[4], 0, 1); tint = V(WP[6], WP[7], WP[8]); }
+        if (water) { float cF = fabsf(dot(I, Nw)); F = clampf((WP[WAT_F0] + (1 - WP[WAT_F0]) * powf(1 - cF, 5)) * WP[WAT_REFL], 0, 1); tint = slot3(WP, WAT_TINT); }
         else { F = mirror_F(&mr, I, Nw); tint = mr.tint; }
         V3 wf = mul(tint, F * w);
         ai = add(ai, vm(AUX_IND, wf)); aa = add(aa, vm(AUX_ALB, wf)); an = add(an, mul(AUX_N, w));
