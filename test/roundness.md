@@ -104,8 +104,9 @@ gamma 0.45.
 st_round is on by default. A scene whose caller never calls st_round gets it, with the default parameters, at its
 first render, and it is built again after the camera, the geometry, the implicits, the warp or the water change. A
 caller that calls st_round (on or off) or hands over its own visible world (st_visible_geometry, st_cw_shapes) keeps
-its choice; st_round_auto(0) turns the default off and changes nothing else. A scene with nothing compact to round is
-left as it was set. (The former regression harnesses called st_round_auto(0), to pin the renderer as it was before.)
+its choice; st_round_auto(0) turns the default off from the next render on (a global depth map, st_warp_cw, stays on
+its own), and st_round_auto(1) turns it back on. A scene with nothing compact to round gets the global map alone, or
+one world.
 
 No thing comes out flatter than it would without st_round: a thing's gain is never below what keeps it as round as the
 global map alone shows it. Without any compression (the import, nothing set, W 480), st_round by default takes the

@@ -838,7 +838,8 @@ static int round_set(const float *p);
 
 // p (RD_NSLOT floats, 0: the default): RD_ON = 1 builds the visible world with a homology per compact thing (call
 // after st_geometry, st_implicits and st_warp_cw / st_warp; the global map, if any, is kept for extended things);
-// RD_ON = 0 (or p = 0) goes back to one world.  Returns the number of visible BVH nodes.
+// RD_ON = 0 (or p = 0) goes back to one world, or under st_warp_cw to the global map alone.  Returns the number of
+// visible BVH nodes.
 // st_round is on by default: a scene that never calls it gets it, with the default parameters, at each render after
 // anything it builds on changed (round_auto).  Calling it, with RD_ON = 1 or 0, takes that choice for the scene.
 int st_round(const float *p) {
@@ -846,24 +847,25 @@ int st_round(const float *p) {
     return round_set(p);
 }
 
-// st_round by default off (0) or on again (1), changing nothing else: the scene keeps what its caller set
+// st_round by default off (0) or on again (1): the next render builds the scene that way, taking back any choice made
+// with st_round.  Off keeps a global depth map (st_warp_cw) on its own.
 void st_round_auto(int on) {
-    RD_USER = !on;
+    RD_USER = 0;
+    RD_AUTO = on;
     RD_STALE = 1;
 }
 
 // st_round by default, at a render: built again after the camera, the geometry, the implicits, the warp or the water
-// changed.  A scene with no compact thing (nothing for st_round to round) stays as its caller set it, but keeps the
-// visible world when a global depth map needs it (st_warp_cw on a landscape alone).
+// changed.  A scene with no compact thing (nothing for st_round to round) gets the global map alone, or one world.
 static __attribute__((noinline)) void round_auto(void) {
     if (RD_USER || !RD_STALE || NPRIM == 0) return;
     RD_STALE = 0;
     float p[RD_NSLOT] = {1};
-    round_set(p);
+    round_set(RD_AUTO ? p : 0);
     int any = 0;
     for (int q = 0; q < NRH && !any; q++) any = RHA[q] > 0;
-    if (!any && !(CW && WG != 1.0f)) round_set(0);
-    else if (FG) st_fog_grid(FG_NC, FG_NY, FG_NS, FG_S0, FG_S1);    // the fog grid was made on the world before
+    if (RD_AUTO && !any && WG == 1.0f) round_set(0);           // (under a global map it is that map alone)
+    if (FG) st_fog_grid(FG_NC, FG_NY, FG_NS, FG_S0, FG_S1);         // the fog grid was made on the world before
 }
 
 static int round_set(const float *p) {
@@ -880,7 +882,9 @@ static int round_set(const float *p) {
             return 0;
         }
         CW = WG != 1.0f && CW;
-        return 0;
+        if (!CW || NPRIM == 0) return 0;
+        RD[RD_COMPACT] = -1;                        // the global map's own visible world: every thing extended
+        return round_build();
     }
     if (WARP && RD_UNWARPED != SCN) {               // (taken off once: a later st_warp only sets the map)
         world_rewarp(1);
