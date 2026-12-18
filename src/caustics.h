@@ -34,8 +34,10 @@ static inline void ph_cell(const float *p, int *c) {
 
 static inline unsigned ph_hash(int x, int y, int z) { return cell_key(x, y, z) & (PHN - 1); }
 
-// BUG(next step): photons are appended in thread order, so the photon order (and the sums read from it) depends on
-// thread scheduling
+static __thread int PH_SRC;            // the triangle emitting on this thread
+
+// Threads append photons in whatever order they run; each photon keeps its emitter so that the map can be put in one
+// fixed order afterwards (ph_sort), and every run sums the same photons in the same order.
 static void ph_store(V3 P, V3 phi, V3 n) {
     #pragma omp critical(photon)
     {
@@ -53,7 +55,21 @@ static void ph_store(V3 P, V3 phi, V3 n) {
         q->n[0] = (signed char)(n.x * 127);
         q->n[1] = (signed char)(n.y * 127);
         q->n[2] = (signed char)(n.z * 127);
+        q->src = PH_SRC;
     }
+}
+
+// the photons in the order of their emitters (stable: one emitter's photons are made in order on one thread)
+static void ph_sort(void) {
+    int *start = (int *)calloc((size_t)NTRI + 1, sizeof(int));
+    for (int i = 0; i < NPH; i++) start[PH[i].src + 1]++;
+    for (int p = 0; p < NTRI; p++) start[p + 1] += start[p];
+    Photon *srt = (Photon *)malloc((size_t)NPH * sizeof(Photon));
+    for (int i = 0; i < NPH; i++) srt[start[PH[i].src]++] = PH[i];
+    free(PH);
+    PH = srt;
+    PHCAP = NPH;
+    free(start);
 }
 
 // sorts the photons by hash bucket: PSTART[b] .. PSTART[b + 1] are bucket b's
@@ -198,12 +214,14 @@ void st_caustics(int on, float rpx, float kdisc, int copies) {
     for (int p = 0; p < NTRI; p++) {
         if (!caster_kind(MAT + (size_t)TM[p] * MS)) continue;
         const float *T = TV + (size_t)p * 9;
+        PH_SRC = p;
         for (int k = -copies; k <= copies; k++) {
             V3 e1 = V(T[3] + k * A * T[5], T[4], T[5]), e2 = V(T[6] + k * A * T[8], T[7], T[8]);
             ph_emit(p, k, shear(V(T[0], T[1], T[2]), (float)k), e1, e2, hk, st, sb);
         }
     }
     if (NPH == 0) return;
+    ph_sort();
     double fs = 0;                         // the mean picture-pixel scale at the photons sets the grid's cell size
     for (int i = 0; i < NPH; i++) fs += (D + fmaxf(PH[i].p[2], 0)) / D;
     PH_RCELL = PH_RPX * (float)(fs / NPH) * 1.5f;

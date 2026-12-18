@@ -4,7 +4,7 @@ static float DET_K = 1.0f;          // picture width / 7680: sizes given in pixe
 static int ANISO = 1;               // image textures are filtered along the line of sight at grazing angles
 
 // CAUSTICS: the sun's light after glass and mirrors, as a photon map (filled by st_caustics, read by caustic_E)
-typedef struct { float p[3], e[3]; signed char n[3]; } Photon;      // position, power, normal (x 127)
+typedef struct { float p[3], e[3]; signed char n[3]; int src; } Photon;   // position, power, normal (x 127), emitter
 static Photon *PH;                  // sorted by hash cell
 static int NPH, PHCAP;              // photons stored, room for
 static int *PSTART;                 // per hash cell: its first photon (PHN + 1 entries: the last ends the list)

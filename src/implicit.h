@@ -40,7 +40,7 @@ typedef struct {
 } ImpObj;
 static int NIMP; static ImpObj *IMPO; static float *IMPP;    // the objects, and their programs (IMPN floats a node)
 static int *SPHI, NSPHI;             // per sphere (NSPHI of them), its implicit object (-1: none)
-static long IMP_STEPS, IMP_CALLS;    // march statistics (st_implicit_stats)
+static long IMP_STEPS, IMP_CALLS;    // march statistics (st_implicit_stats), added to from every thread
 // stereo space: the march's ray direction (when IMP_DIRL), and |J d| / L, how much the field moves along it
 static __thread int IMP_DIRL; static __thread V3 IMP_DIR; static __thread float IMP_JD;
 // MORPH: the field of copy n has parameter mp of node mn changed by n * mr (two channels).  Set per evaluation.
@@ -438,7 +438,9 @@ static int impl_hit(void *user, int prim, const float o[3], const float d[3], fl
         q = add(O, mul(Dv, tt)); f = ie(P, 0, q, 0); e = imp_eps(q.z, ob->prec);
     }
     if (!hit && f < 4 * e && tt < t1) hit = 1;               // a grazing ray that ran out of steps on the surface
-    IMP_STEPS += steps; IMP_CALLS++; IMP_DIRL = 0;
+    __atomic_fetch_add(&IMP_STEPS, steps, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&IMP_CALLS, 1, __ATOMIC_RELAXED);
+    IMP_DIRL = 0;
     if (!hit) return 0;
     *t = tt;
     oct_enc(imp_normal(k, q), u, v);
