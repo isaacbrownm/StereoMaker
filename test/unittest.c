@@ -83,10 +83,51 @@ static void pieces_round_near(void) {
     check(worst < 0.01f, "floating pieces stay round near the camera, at least two rows tall (within 1%)");
 }
 
+// the self-check (check.h) on three made-up pictures, each repeating every 100 pixels as a stereogram does: random
+// dots must fuse at 100 with no rival; fine stripes (every 12 pixels) match as well at many separations, so must be
+// found ambiguous; and dots under strong smooth shading must still fuse, with no rival (the eyes match the detail)
+static void check_judges_fusion(void) {
+    int W = 960, H = 64;
+    float *rgb = malloc(sizeof(float) * 3 * W * H), *sep = malloc(sizeof(float) * W * H);
+    float *dep = calloc((size_t)3 * W * H, sizeof(float)), dots[100];
+    Image im = {rgb, sep, 0, dep, 1};
+    SC.w = W;
+    SC.h = H;
+    SC.E = W / 7.0f;
+    Fuse f[2];
+    float right[3], rival[3];
+    for (int kind = 0; kind < 3; kind++) {
+        unsigned r = 12345;
+        for (int y = 0; y < H; y++) {
+            for (int i = 0; i < 100; i++) dots[i] = ((r = r * 1103515245u + 12345u) >> 16 & 255) / 255.0f;
+            for (int x = 0; x < W; x++) {
+                float v = kind == 0 ? 0.1f + 0.6f * dots[x % 100]
+                        : kind == 1 ? 0.3f + 0.2f * sinf(2 * PI * x / 12)
+                                    : 0.4f + 0.3f * sinf(2 * PI * x / 100) + 0.04f * dots[x % 100];
+                size_t p = (size_t)y * W + x;
+                rgb[p * 3] = rgb[p * 3 + 1] = rgb[p * 3 + 2] = v;
+                sep[p] = 100;
+            }
+        }
+        fuse_measure(&im, 1, f, 1);
+        right[kind] = (float)f[1].right / f[1].tex;
+        rival[kind] = (float)f[1].rival / f[1].tex;
+        printf("    (%s: %.0f%% right, %.0f%% rival)\n", (const char *[]){"dots", "stripes", "shaded dots"}[kind],
+               100 * right[kind], 100 * rival[kind]);
+    }
+    check(right[0] > 0.95f && rival[0] < 0.05f, "the self-check finds random dots fuse, at the meant depth");
+    check(rival[1] > 0.8f, "the self-check finds fine stripes ambiguous");
+    check(right[2] > 0.9f && rival[2] < 0.02f, "the self-check finds dots under smooth shading fuse, unambiguous");
+    free(rgb);
+    free(sep);
+    free(dep);
+}
+
 int main(void) {
     metal_lobe_choice();
     glossy_sampler_unbiased();
     pieces_round_near();
+    check_judges_fusion();
     printf(failures ? "%d FAILED\n" : "all ok\n", failures);
     return failures != 0;
 }

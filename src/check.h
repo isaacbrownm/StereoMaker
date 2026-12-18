@@ -3,33 +3,43 @@
 // A stereogram can be right in every number and still not fuse: a surface with no texture gives the eyes nothing to
 // match, a pattern that repeats finer than the separation offers them a wrong depth, a thing hidden behind another
 // never shows.  So the layer looks at what it made the way the eyes will: it finds, for every textured pixel, the
-// separation at which the picture best matches itself (normalised cross-correlation of a small window, the test a
-// fusing visual system passes), and compares it with the separation the engine meant.  The share that agrees is how
-// well each thing fuses.  The check is made on a copy at most CHECK_W wide (fusion is judged at a viewing size, not
+// separation at which the picture's detail best matches itself (normalised cross-correlation of a small window, the
+// test a fusing visual system passes), and compares it with the separation the engine meant.  The share that agrees
+// is how well each thing fuses; a second match nearly as good is a rival depth.  The check is made on a copy at most CHECK_W wide (fusion is judged at a viewing size, not
 // at the pixel), and its findings join the scene's report (compose.h, say()).
 
 #define CHECK_W 960                // the width the picture is judged at
 #define CHECK_WIN 4                // the match window's half size (pixels of the check copy)
-#define CHECK_TEX 0.012f           // the least contrast (grey level s.d. in a window) that the eyes can match
+#define CHECK_FINE 2               // the half size of the blur taken away first: the eyes match detail, not shading
+#define CHECK_TEX 0.012f           // the least detail (grey level s.d. in a window, shading taken away) they can match
 #define CHECK_TOL 1.0f             // a match this close to the meant separation (check pixels) is right
 #define CHECK_RIVAL 0.04f          // a second match this close in correlation makes the depth ambiguous
+#define CHECK_DIP 0.15f            // two matches are two only with a dip this deep between them (else one, broad)
 
 typedef struct { long px, tex, right, rival; } Fuse;
 
-// box sums of a w x h image over (2 CHECK_WIN + 1)^2 windows (an integral image, edges clamped)
-static void box_sum(const float *a, int w, int h, float *out) {
+// box means of a w x h image over (2 r + 1)^2 windows (an integral image, edges clamped)
+static void box_sum(const float *a, int w, int h, int r, float *out) {
     double *I = calloc((size_t)(w + 1) * (h + 1), sizeof(double));
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
         I[(size_t)(y + 1) * (w + 1) + x + 1] = a[(size_t)y * w + x] + I[(size_t)y * (w + 1) + x + 1]
                                               + I[(size_t)(y + 1) * (w + 1) + x] - I[(size_t)y * (w + 1) + x];
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-        int x0 = x - CHECK_WIN < 0 ? 0 : x - CHECK_WIN, x1 = x + CHECK_WIN + 1 > w ? w : x + CHECK_WIN + 1;
-        int y0 = y - CHECK_WIN < 0 ? 0 : y - CHECK_WIN, y1 = y + CHECK_WIN + 1 > h ? h : y + CHECK_WIN + 1;
+        int x0 = x - r < 0 ? 0 : x - r, x1 = x + r + 1 > w ? w : x + r + 1;
+        int y0 = y - r < 0 ? 0 : y - r, y1 = y + r + 1 > h ? h : y + r + 1;
         double s = I[(size_t)y1 * (w + 1) + x1] - I[(size_t)y0 * (w + 1) + x1] - I[(size_t)y1 * (w + 1) + x0]
                  + I[(size_t)y0 * (w + 1) + x0];
         out[(size_t)y * w + x] = (float)(s / ((x1 - x0) * (y1 - y0)));
     }
     free(I);
+}
+
+// a hump of the correlation ends at height h: keep the two highest
+static inline void hump_done(float *first, float *second, float h) {
+    if (h > *first) {
+        *second = *first;
+        *first = h;
+    } else if (h > *second) *second = h;
 }
 
 // how well the picture fuses: per object (index obj + 1; 0 the sky and pixels of several things), the pixels it
@@ -38,8 +48,10 @@ static void fuse_measure(const Image *im, float exposure, Fuse *f, int nobj) {
     int W = SC.w, H = SC.h, k = (W + CHECK_W - 1) / CHECK_W, w = W / k, h = H / k;
     size_t n = (size_t)w * h;
     float *g = malloc(sizeof(float) * n), *sep = malloc(sizeof(float) * n), *mean = malloc(sizeof(float) * n);
-    float *var = malloc(sizeof(float) * n), *t = malloc(sizeof(float) * n), *ab = malloc(sizeof(float) * n);
+    float *var = malloc(sizeof(float) * n), *t = calloc(n, sizeof(float)), *ab = malloc(sizeof(float) * n);
     float *best = malloc(sizeof(float) * n), *bs = malloc(sizeof(float) * n), *second = malloc(sizeof(float) * n);
+    float *top = malloc(sizeof(float) * n), *low = malloc(sizeof(float) * n), *rise = malloc(sizeof(float) * n);
+    float *first = malloc(sizeof(float) * n);          // the highest hump; second: the next
     int *obj = malloc(sizeof(int) * n);
     // the check copy: grey levels as shown (tone curve and sRGB), the meant separation, the object of each pixel
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
@@ -58,33 +70,45 @@ static void fuse_measure(const Image *im, float exposure, Fuse *f, int nobj) {
         sep[p] = (float)(s / (k * k)) / k;
         obj[p] = o;
     }
-    box_sum(g, w, h, mean);
+    box_sum(g, w, h, CHECK_FINE, mean);                 // the detail: shading (a ramp across the blur) cancels
+    for (size_t p = 0; p < n; p++) g[p] -= mean[p];
+    box_sum(g, w, h, CHECK_WIN, mean);
     for (size_t p = 0; p < n; p++) t[p] = g[p] * g[p];
-    box_sum(t, w, h, var);
+    box_sum(t, w, h, CHECK_WIN, var);
     for (size_t p = 0; p < n; p++) {
         var[p] = maxf(var[p] - mean[p] * mean[p], 0);
-        best[p] = second[p] = -2;
+        best[p] = second[p] = top[p] = first[p] = -2;
         bs[p] = 0;
     }
-    // every separation the picture can hold: the correlation of each window with the window s pixels to its right
+    // every separation the picture can hold: the correlation of each window with the window s pixels to its right.
+    // Followed along s, the correlation rises and falls in humps: the best hump gives the depth seen, and a second
+    // hump nearly as high (top, then the lowest point since, then the highest since that) is a rival depth.  The
+    // shoulders of one broad hump are not: a smooth texture matches well over a range of s, at one depth.
     int s0 = (int)(0.25f * SC.E / k), s1 = (int)(SC.E / k) + 2;
     for (int s = s0; s <= s1; s++) {
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
             size_t p = (size_t)y * w + x;
             t[p] = x + s < w ? g[p] * g[p + s] : g[p] * g[p];
         }
-        box_sum(t, w, h, ab);
+        box_sum(t, w, h, CHECK_WIN, ab);
         for (int y = 0; y < h; y++) for (int x = 0; x + s < w; x++) {
             size_t p = (size_t)y * w + x;
             float d = sqrtf(var[p] * var[p + s]);
             float c = d > 1e-9f ? (ab[p] - mean[p] * mean[p + s]) / d : -1;
             if (c > best[p]) {
-                if (fabsf(bs[p] - s) > 2) second[p] = best[p];
                 best[p] = c;
                 bs[p] = (float)s;
-            } else if (c > second[p] && fabsf(bs[p] - s) > 2) second[p] = c;
+            }
+            if (top[p] < -1) top[p] = low[p] = rise[p] = c;            // the first s
+            if (c < low[p]) low[p] = rise[p] = c;
+            else rise[p] = maxf(rise[p], c);
+            if (top[p] - low[p] >= CHECK_DIP && rise[p] - low[p] >= CHECK_DIP) {      // a new hump: the last is done
+                hump_done(&first[p], &second[p], top[p]);
+                top[p] = low[p] = rise[p];
+            } else if (c > top[p]) top[p] = low[p] = rise[p] = c;
         }
     }
+    for (size_t p = 0; p < n; p++) hump_done(&first[p], &second[p], top[p]);
     memset(f, 0, sizeof(Fuse) * (nobj + 1));
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
         size_t p = (size_t)y * w + x;
@@ -93,9 +117,10 @@ static void fuse_measure(const Image *im, float exposure, Fuse *f, int nobj) {
         if (sqrtf(var[p]) < CHECK_TEX || sep[p] <= 0 || x + s1 >= w) continue;
         f[o].tex++;
         if (fabsf(bs[p] - sep[p]) <= CHECK_TOL + 0.5f) f[o].right++;
-        if (second[p] > best[p] - CHECK_RIVAL) f[o].rival++;
+        if (second[p] > first[p] - CHECK_RIVAL) f[o].rival++;
     }
     free(g); free(sep); free(mean); free(var); free(t); free(ab); free(best); free(bs); free(second); free(obj);
+    free(top); free(low); free(rise); free(first);
 }
 
 // the whole check, its findings added to the report
