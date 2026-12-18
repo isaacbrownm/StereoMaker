@@ -242,8 +242,7 @@ static void fog_lamp_copies(const float *L, V3 P, V3 Pm, int *k0, int *k1) {
     V3 Lp = light_pos(L);
     float range = L[LIGHT_RANGE];
     float rw = WARP ? range * 1.5f * maxf(wfac(P), wfac(Lp)) : range;
-    *k0 = (int)floorf((Pm.x - Lp.x - rw) / (A * Lp.z));
-    *k1 = (int)ceilf((Pm.x - Lp.x + rw) / (A * Lp.z));
+    copies_within(Pm.x - Lp.x, rw, Lp.z, k0, k1);
     if (*k1 - *k0 > 10) {
         int mid = (int)floorf((Pm.x - Lp.x) / (A * Lp.z) + 0.5f);
         *k0 = mid - 5;

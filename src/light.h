@@ -137,12 +137,24 @@ static inline float light_reach_at(const float *L, float fP) {
     return maxf(L[LIGHT_RANGE] * 1.5f * maxf(fP, wfac(light_pos(L))), light_reach_w(L));
 }
 
+// The copies [k0, k1] of a point at depth z whose x lies within rw of dx from it (copy k is k A z along).  In front
+// of the picture plane (z < 0) the copies run the other way; on it they are one point.
+static void copies_within(float dx, float rw, float z, int *k0, int *k1) {
+    float step = A * z;
+    if (fabsf(step) < 1e-6f) {
+        *k0 = *k1 = 0;
+        return;
+    }
+    float a = clampf((dx - rw) / step, -1e6f, 1e6f), b = clampf((dx + rw) / step, -1e6f, 1e6f);
+    *k0 = (int)floorf(minf(a, b));
+    *k1 = (int)ceilf(maxf(a, b));
+}
+
 // the copies k0..k1 of light L that may reach P (at most 13, around the middle)
 static void light_copies(const float *L, V3 P, float fP, int *k0, int *k1) {
     float rw = light_reach_at(L, fP);
     V3 p = light_pos(L);
-    *k0 = (int)floorf((P.x - p.x - rw) / (A * p.z));
-    *k1 = (int)ceilf((P.x - p.x + rw) / (A * p.z));
+    copies_within(P.x - p.x, rw, p.z, k0, k1);
     if (*k1 - *k0 > 12) {
         int mid = (*k0 + *k1) / 2;
         *k0 = mid - 6;
