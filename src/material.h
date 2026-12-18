@@ -188,11 +188,12 @@ static void tex_stone(const TexAt *t, V3 c2, float con, MatS *m) {
 // stone laid as ashlar masonry: courses of blocks, a whole number per repeat, each a little lighter or darker,
 // and joints never thinner than a picture pixel
 static void tex_masonry(const float *M, const Geo *g, const TexAt *t, MatS *m) {
-    float course = M[MAT_COURSE];
+    int nb = (int)M[MAT_BLOCKS] > 0 ? (int)M[MAT_BLOCKS] : t->cells;     // blocks per repeat
+    // (no course height: half a block's length, the repeat being A z wide)
+    float course = M[MAT_COURSE] > 0 ? M[MAT_COURSE] : 0.5f * A * maxf(fabsf(g->Pc.z), 1) / maxf((float)nb, 1);
     float fy = g->Pc.y / course;
     int row = (int)floorf(fy);
     fy -= row;
-    int nb = (int)M[MAT_BLOCKS] > 0 ? (int)M[MAT_BLOCKS] : t->cells;     // blocks per repeat
     float xb = (t->cc + 0.5f) * nb + ((row & 1) ? 0.5f : 0.0f);         // every other course half a block along
     int bi = (int)floorf(xb);
     float fx = xb - bi;
