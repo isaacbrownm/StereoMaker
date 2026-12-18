@@ -725,8 +725,14 @@ static int round_build(void) {
             rh_bound_sphere(NTRI + j, S, SPHV + (size_t)j * 4);
             flags[NTRI + j] |= ST_F_IMPL;
             RH_SPH = 1;
-        } else {
-            memcpy(SPHV + (size_t)j * 4, S, sizeof(float) * 4);
+        } else {                                    // the global map at its centre, as a similarity about the eye
+            float d = maxf(S[2] - EYEP.z, 1e-3f), k = glob_vis_d(d) / d;
+            V3 C = add(EYEP, mul(sub(V(S[0], S[1], S[2]), EYEP), k));
+            float *o = SPHV + (size_t)j * 4;
+            o[0] = C.x;
+            o[1] = C.y;
+            o[2] = C.z;
+            o[3] = S[3] * k;
         }
     }
     int nodes = visible_build(tri, flags);
