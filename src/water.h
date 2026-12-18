@@ -519,6 +519,7 @@ static V3 shade_mirror(const Samp *s, float y, Rng *rng) {
     int water = s->mir < 0;
     Mir mr = water ? water_mirror() : mirror_of(s->mir, s->mir_y);
     float my = mr.y, sg = my > EYEP.y ? -1.0f : 1.0f;
+    REFL_REAL = water && cw_round_water();
     int glints = water && (WP[WAT_GLINT_ROUGH] > 0 || WP[WAT_GLOW] > 0);
     V3 out = V(0, 0, 0), ai = V(0, 0, 0), aa = V(0, 0, 0), an = V(0, 0, 0);
     float ws = 0;
@@ -537,7 +538,7 @@ static V3 shade_mirror(const Samp *s, float y, Rng *rng) {
         V3 L = water && WP[WAT_BLUR] > 0 ? water_blurred(Pw, sg, rd, &r) : trace_refl(Pw, sg, rd, &r);
         out = add(out, mul(mirror_color(&mr, I, Nw, L), w));
         ws += w;
-        if (glints) out = add(out, mul(water_glints(I, Nw, Pw, rng), w));
+        if (glints) out = add(out, mul(water_glints(I, Nw, REFL_REAL ? water_vis_point(Pw) : Pw, rng), w));
         // the mirror passes the reflected point's bounce light on, scaled like the rest of its light
         V3 wf = mul(mr.tint, mirror_F(&mr, I, Nw) * w);
         ai = add(ai, vm(AUX_IND, wf));
@@ -548,5 +549,6 @@ static V3 shade_mirror(const Samp *s, float y, Rng *rng) {
     AUX_IND = mul(ai, iw);
     AUX_ALB = mul(aa, iw);
     AUX_N = nrm(an);
+    REFL_REAL = 0;
     return mul(out, iw);
 }

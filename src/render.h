@@ -244,6 +244,66 @@ static inline PrimPt prim_pt(const Hit *h, V3 P) {
     PrimPt r = {h->prim, h->copy, h->u, h->v, P};
     return r;
 }
+// WATER IN A VISIBLE WORLD THAT st_round BUILT.  There the visible world is the real one seen through maps (each
+// thing's homology, the global map for the rest) that move every point along its own eye ray, so the water can stay
+// what it is: the real plane y = WY in the modelled world.  The eyes see it where the global map puts it (like the
+// ground); what it hides is what lies deeper than it in the real world; and a reflection is found in the real world and
+// shown at its mirror image's depth under the map of the thing it reflects, so a rounded thing's reflection is rounded
+// alike.  (With a visible world the caller made, the water is a plane of the visible world, as before.)  cw_round_water
+// (world.h) tells which.
+
+// TWO WORLDS: a canonical point Pc of primitive prim carried along its eye ray to the other world (vis: modelled ->
+// visible, else back), as the visible world built from the modelled one moves it (a sphere not under a homology: by
+// its own centre and radius).  One function for both ways, out of line: another call site of eye_ray_on_triangle
+// changes how the compiler inlines it everywhere, and every render's last bits with it.
+static __attribute__((noinline)) V3 cw_carry(int prim, V3 Pc, int vis) {
+    if (rh_of(prim)) return vis ? rh_fwd(prim, Pc) : rh_inv(prim, Pc);
+    if (prim >= NTRI) {
+        int si = prim - NTRI;
+        if (!SPHV || si >= NSPH) return Pc;
+        const float *So = (vis ? SPH : SPHV) + (size_t)si * 4, *Sn = (vis ? SPHV : SPH) + (size_t)si * 4;
+        float k = Sn[3] / maxf(So[3], 1e-9f);
+        return V(Sn[0] + (Pc.x - So[0]) * k, Sn[1] + (Pc.y - So[1]) * k, Sn[2] + (Pc.z - So[2]) * k);
+    }
+    const float *T = vis ? TVV : TV;
+    float u, v;
+    V3 Q;
+    return T && eye_ray_on_triangle(T + (size_t)prim * 9, Pc, &u, &v, &Q) ? Q : Pc;
+}
+// is the visible hit h on the eye's ray d deeper in the real world than the water there (real depth zw)?
+static int cw_under_water(const Hit *h, V3 d, float zw) {
+    return cw_carry(h->prim, shear(add(EYEP, mul(d, h->t)), (float)-h->copy), 0).z > zw;
+}
+// the eye's ray d from length tmin on, in the visible world, up to the water at ray length tw.  Water that is real
+// (cw_round_water) hides what lies deeper than it in the real world (a thing under its homology may stand nearer or
+// deeper in the visible world than the water's global-map place), so such hits are passed over.  (Out of line: in
+// eye_sample_from the loop changes how the compiler inlines and fuses that function, and every render's last bits.)
+static __attribute__((noinline)) int eye_trace(V3 d, float tmin, float tw, Hit *h) {
+    if (!cw_round_water() || tw > 1e29f)
+        return trace(eye_scene(), EYEP, d, tmin, minf(1e9f, tw), ST_CLOSEST, h) && h->t < tw;
+    float zw = EYEP.z + tw * d.z, t0 = tmin;
+    for (int it = 0; it < 5; it++) {
+        if (!trace(eye_scene(), EYEP, d, t0, 1e9f, ST_CLOSEST, h)) return 0;
+        if (!cw_under_water(h, d, zw)) return 1;
+        t0 = h->t * 1.00002f + 1e-3f;
+    }
+    return 0;
+}
+// what the real water at Pw shows along the reflected ray rd (refl_curve); 0 if it shows the sky.  The sample stands
+// at the mirror image of the visible point met: on the eye's ray, at that point's depth.  refl.P is that place mirrored
+// back (shade_mirror mirrors it again and meets the eye's ray to it with the water).
+static int see_reflection_real(Samp *s, V3 Pw, V3 rd) {
+    V3 o = add(Pw, V(0, -eps_at(Pw), 0)), u = rd, e = sub(Pw, EYEP);
+    Hit h;
+    if (!refl_curve(&o, &u, &h)) return 0;
+    V3 X = add(o, mul(u, h.t));
+    V3 Xs = add(EYEP, mul(e, (X.z - EYEP.z) / e.z));
+    s->kind = SK_MIRROR;
+    s->refl = prim_pt(&h, V(Xs.x, 2 * WY - Xs.y, Xs.z));
+    s->obj = prim_obj(h.prim);
+    place_at(s, Xs);
+    return 1;
+}
 // what a mirror at point P shows along the reflected ray rd (sg: the side the ray leaves by); 0 if it shows the sky.
 // (CW: traced in the visible world, which the stereo layout follows)
 static int see_reflection(Samp *s, V3 P, float sg, V3 rd) {
@@ -317,8 +377,10 @@ static void see_surface(Samp *s, V3 d, Hit *h) {
 // the water, met at ray length tw: a floating piece, a reflection, or the sky in it
 static void see_water(Samp *s, float x, V3 d, float tw) {
     V3 Pw = add(EYEP, mul(d, tw));
-    if (wsurf_at(Pw, s)) return;                            // a floating piece, at the surface's own depth
-    if (see_reflection(s, Pw, -1.0f, V(d.x, -d.y, d.z))) return;
+    int rw = cw_round_water();
+    V3 Xw = rw ? water_vis_point(Pw) : Pw;                  // where the eyes see it
+    if (wsurf_at(Xw, s)) return;                            // a floating piece, at the surface's own depth
+    if (rw ? see_reflection_real(s, Pw, V(d.x, -d.y, d.z)) : see_reflection(s, Pw, -1.0f, V(d.x, -d.y, d.z))) return;
     s->kind = SK_MIRROR_SKY;
     float sep;
     if (cloud_on_deck(d, 1, tw, &sep)) {
@@ -328,7 +390,7 @@ static void see_water(Samp *s, float x, V3 d, float tw) {
         // radius of the surface (Blake & Buelthoff 1990), so the ripple pattern on the sky's reflection is a texture ON
         // the surface - shown at the surface's depth, the lake reads as a plane running back.  Its light keeps the
         // haze of the whole reflected path.
-        place_flat(s, x, sepZ(Pw.z));
+        place_flat(s, x, sepZ(Xw.z));
         s->haze_sep = E;
     } else {
         place_flat(s, x, E);
@@ -355,7 +417,7 @@ static void eye_sample_from(float x, float y, Samp *s, float tmin, int sheer) {
     SHEER_HIT = sheer;
     PH_EYE = PHANTOM && !PH_DEPTH;
     Hit h;
-    int hit = trace(eye_scene(), EYEP, d, tmin, minf(1e9f, tw), ST_CLOSEST, &h) && h.t < tw;
+    int hit = eye_trace(d, tmin, tw, &h);
     SHEER_HIT = 0;
     PH_EYE = 0;
     if (hit && PHANTOM && !PH_DEPTH && mat_phantom(h.prim) > 0) {

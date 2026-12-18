@@ -251,6 +251,7 @@ static int visible_build(const float *tri, const unsigned char *flags) {
         cext = maxf(cext, (fabsf(c[0]) + c[3]) / (A * maxf(c[2] - c[3], 1.0f)) + 0.02f);
     }
     bmn[2] = slab_near(bmn[2]);
+    VIS_YTOP = bmn[1];
     SCNV = st_build(NTRI, TVV, NSPH, SPHV ? SPHV : SPH, flags);
     world_setup(SCNV, bmn, bmx, cext);
     implicit_attach();

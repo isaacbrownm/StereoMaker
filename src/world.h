@@ -9,6 +9,7 @@ static float WDN = 1.0f;            // the engine depth that keeps its place (dn
 static int OPT_WARP;                // per-eye optics under depth compression too (each eye traces the compressed world)
 #define OPTW (!WARP || OPT_WARP)    // per-eye optics are allowed
 static int CW;                      // compression in two worlds
+static __thread int REFL_REAL;      // the water is real and what it shows is met as a curve (refl_curve, bounce.h)
 static __thread int VIS_FIRST;      // the next trace_rad starts in the visible world (CW)
 static __thread int TR_VIS;         // the ray being traced is in the visible world (its filters read the modelled one)
 static float *KH;                   // per primitive: the scale about the eye of a shape-preserving thing (0: none)
@@ -472,6 +473,13 @@ static inline int trace(const st_scene *s, V3 o, V3 d, float tmin, float tmax, i
 }
 
 static inline const st_scene *eye_scene(void) { return SCNV ? SCNV : SCN; }
+// the water is the real plane y = WY, seen through the maps of a visible world st_round built (render.h)
+static inline int cw_round_water(void) { return CW && SCNV && RHA && WATER; }
+// the visible place of real water point Pw there (the global map, as for the ground)
+static inline V3 water_vis_point(V3 Pw) {
+    float d = maxf(Pw.z - EYEP.z, 1e-3f);
+    return add(EYEP, mul(sub(Pw, EYEP), (WG != 1.0f ? vis_depth(d) : d) / d));
+}
 
 // 1: something opaque in the modelled world blocks the ray before tmax
 static inline int occluded(V3 o, V3 d, float tmax) {

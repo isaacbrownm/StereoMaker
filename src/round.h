@@ -22,10 +22,13 @@
 //  * things in line keep their order and a share RD_GAP of the gap between them (relief never runs into a neighbour);
 //  * things that touch share one rig (one alpha, one anchor), so what stands on or in another stays there;
 //  * a thing that stands on an extended thing (the ground) is anchored where it touches it, with at least the
-//    ground's own gain, so it stays standing there and nothing the ground hides comes out in front.
+//    ground's own gain, so it stays standing there and nothing the ground hides comes out in front.  The water is such
+//    a thing too: what pierces it is anchored at its waterline.
 // Extended things (the ground, a terrain, anything clipped to its repeat or deeper than it is near) keep the global
 // map: a continuous surface running from near to far cannot be round everywhere within a finite separation budget
 // (the perceived log-depth it can span is bounded: see test/roundness.md), so their large-scale slant is the budget.
+// The water stays the real plane: the eyes see it at its global-map place, it hides what is deeper than it in the real
+// world, and its reflections are met along the global map's image of the real reflected ray (render.h, bounce.h).
 
 static float RD[RD_NSLOT];          // the st_round parameters (RD_ slots, scene.h)
 static int *RTH;                    // while the visible world is built: each primitive's thing (a connected part)
@@ -513,6 +516,30 @@ static void rig_contacts(RThing *T, RRig *R, int nobj) {
                 R[r].sc = R[r].touch ? minf(R[r].sc, sep_at_d(P.z - EYEP.z)) : sep_at_d(P.z - EYEP.z);
                 R[r].touch = 1;
             }
+        }
+    }
+    // the water is an extended thing too: a thing that pierces it is anchored at its nearest waterline point, so it
+    // meets the water where the global map shows the water
+    for (int r = 0; r < nobj && WATER; r++) {
+        const float *b = box + 7 * r;
+        if (!R[r].used || b[1] > WY + b[6] || b[4] < WY - b[6]) continue;
+        for (int m = first[r]; m < first[r + 1]; m++) {
+            int t = mine[m];
+            float z = 1e30f;
+            if (t >= NTRI) {
+                const float *S = SPH + (size_t)(t - NTRI) * 4;
+                float h = WY - S[1], q = S[3] * S[3] - h * h;
+                if (q >= 0) z = S[2] - sqrtf(q);
+            } else for (int q = 0; q < 3; q++) {
+                V3 P = tri_corner(t, q), Q = tri_corner(t, (q + 1) % 3);
+                float a = P.y - WY, c = Q.y - WY;
+                if (fabsf(a) <= b[6]) z = minf(z, P.z);
+                else if ((a < 0) != (c < 0)) z = minf(z, P.z + (Q.z - P.z) * a / (a - c));
+            }
+            if (z > 1e29f) continue;
+            float s = sep_at_d(maxf(z - EYEP.z, 1e-3f));
+            R[r].sc = R[r].touch ? minf(R[r].sc, s) : s;
+            R[r].touch = 1;
         }
     }
     free(first);

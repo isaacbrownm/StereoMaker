@@ -6,7 +6,8 @@ Every model stands on a ground that runs to the horizon, from near to far, each 
 found as a connected part, not as an object id.  Renders the colour, the separation and the modelled-depth probe in
 rharness's format, for roundmeter.py and fusesim.py.
 
-Usage: rimport.py <libstracer.so> <mode> <gamma> <W> <out.bin> <models dir>
+Usage: rimport.py <libstracer.so> <mode> <gamma> <W> <out.bin> <models dir> [water]
+  water: a shallow lake over the ground, every model standing in it
   mode 0: true stereo (no compression)
   mode 1: compression, the global map alone (every thing scaled as the smooth warp does)
   mode 2: compression + st_round
@@ -105,6 +106,7 @@ def build(W, H, E, D, mdir):
 def main():
     lib = C.CDLL(sys.argv[1])
     mode, gam, W, out, mdir = int(sys.argv[2]), float(sys.argv[3]), int(sys.argv[4]), sys.argv[5], sys.argv[6]
+    water = len(sys.argv) > 7 and sys.argv[7] == 'water'
     H = W * 9 // 16
     E = W / 7.0
     D = 12 * E
@@ -135,6 +137,12 @@ def main():
     lib.st_sky(fp(sky))
     lib.st_quality(4, 4, 2, 1, F(0.06), F(1e9), F(0.75))
     lib.st_gi(1, F(6.0))
+    if water:                                                # a shallow lake: every model stands in it
+        wp = np.zeros(48, np.float32)
+        wp[0:15] = [0.08, 0.05, 30, 4, 1, 0.02, 0.9, 0.95, 1, 0.05, 0.08, 0.07, 0.5, 0.3, 0.02]
+        wp[17:27] = [0.3, 6, 0.2, 0.4, 0.15, 2, 0.5, 40, 3, 2]
+        wp[27], wp[29:37] = 2, [0.3, 0.5, 0.2, 0.9, 0.9, 0.9, 0.4, 0.3]
+        lib.st_water(1, F(0.6 * D - 0.05 * H), fp(wp))
     lib.st_round.restype = C.c_int
     if mode >= 1:
         lib.st_warp_cw(F(gam), F(1.4 * D))                   # the nearest model keeps its place

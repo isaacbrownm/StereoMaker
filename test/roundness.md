@@ -100,12 +100,15 @@ st_round is meant to be turned on for any scene. It is tested two ways.
 
 - **The 36 regression scenes** (harness, mharness, xharness), each rendered with st_round on against the same
   two-world global map with every thing kept on it.
-  - 26 scenes come out with relief x1.00: they have no compact thing for it to round, or are already round.
-  - The warped scenes gain x1.04 in relief, and their black pixels drop sharply (scene5 111 to 18, mscene5 125 to 22,
-    mscene10 155 to 47). scene8 gains x1.04; mscene9 loses 5%.
-  - Known limit: xscene10 and xscene11 (water, fog and lamps under warp) lose about half their relief. The water
-    plane has no visible-world counterpart, so it cannot be mapped; the plain global map already differs from
-    the original render there (22.5 dB).
+  - Every scene keeps its relief within the metric's noise (x0.99 to x1.00), and none gains black pixels except
+    mscene10 (34 to 47 of 15360). The metric is a local separation contrast on 160 x 96 pictures; three scenes read
+    lower for reasons that are not relief: mscene7 (x0.76) differs in glitter sparkles on its water, xscene10 and
+    xscene11 (x0.91, x0.95) in 130 to 324 pixels by about 0.1 px of separation.
+  - The global map itself is now right for spheres: one that keeps it was left at its real place while the
+    triangles around it were warped, so warped geometry passed in front of it. That fix took the global map's black
+    pixels down from 111 to 18 (scene5), 125 to 22 (mscene5) and 155 to 34 (mscene10).
+  - Water under st_round: see "Water under st_round" below; it was the known limit of the first version (xscene10 and xscene11 lost about
+    half their relief), and those scenes now match the global map.
   - With st_round off, every scene renders as before. The one change is scene5, by at most 4.5e-8: alpha cut-outs
     seen in the visible world now read their texture at the modelled triangle.
 - **Real imports** (test/rimport.py, models from the Khronos glTF sample assets and the common 3D test models): Duck,
@@ -126,6 +129,42 @@ st_round is meant to be turned on for any scene. It is tested two ways.
     rows as the armadillo at 60 D behind it, so the order rule leaves it only a share of that small gap.
   - The ground keeps the global map (rho 0.051).
   - The disparity gradient stays at most 0.27 over 90% of each thing, under the comfortable 0.5.
+
+## Water under st_round
+
+The first st_round treated the water as a plane of the visible world, as the plain warp does. But each thing now
+has its own map, so the copies a reflection must land under are no longer spaced as the global map spaces them; the
+reflections came out in pieces, and xscene10 and xscene11 lost about half their relief. The water is now done as
+the rest of the visible world is (render.h, bounce.h, water.h, media.h):
+
+- **The water stays the real plane y = WY.** The eyes see it at its global-map place, as they see the ground.
+- **It hides what is deeper than it in the real world:** a hit in the visible world is carried back to the modelled
+  world and dropped if it is under the water there, so a rounded thing's base is cut at its true waterline.
+- **Its reflections follow the real reflected ray, met as the global map's image of that ray.** That image is a
+  curve, traced as chords through the visible world. The shear maps this family of curves into itself (x is linear
+  in visible depth, y depends only on the row and depth), so every reflection repeats with the visible separations,
+  right under its object in every copy. A chord spanning a real depth ratio e^l sags by (1 - gamma) l^2 / 8 of
+  F = 2 |WY - eye y| D / d pixels, so each chord is as long as keeps the sag under a quarter pixel. A trace with
+  0.03-long chords differs from this one in 1.7% of pixels (W 320), all of them sub-pixel shifts of reflection edges.
+- **What pierces the water is anchored at its waterline** (round.h), as a thing on the ground is anchored at its
+  contact, so the thing and its reflection meet.
+- Fog over the water is cut at the water's visible distance.
+
+| lake (rimport.py ... water, W 960, gamma 0.45) | rho median | rho min | rho geo-mean | black px | time |
+|------------------------------------------------|-----------:|--------:|-------------:|---------:|-----:|
+| 0 true stereo                                  | 0.134      | 0.035   | 0.140        | 180      | 7 m  |
+| 1 warp, global map                             | 0.180      | 0.096   | 0.178        | 190      | 19 m |
+| 2 warp + st_round                              | 0.999      | 0.165   | 0.877        | 268      | 17 m |
+
+  - Every model reaches rho 0.978 to 1.001 standing in the water, as on dry ground; the 45 D grove bunny stays at
+    0.165, for the same reason as on dry ground.
+  - In every mode the black pixels fall only on the ToyCar model.
+  - xscene10 and xscene11 now match the global map, up to 130 to 324 pixels that differ by about 0.1 px.
+
+Checking the lake found one more fault, also on dry ground. A rounded thing sinks its base a little behind the
+ground, and the ground seen through that gap was lit as in the real world, where it lies inside the thing's shadow,
+so it came out black. The real light is now taken from the thing in front (cw_unbury). On the dry import the
+black ground pixels fall from 10719 to 53 (W 960), and the separations are unchanged.
 
 ## The floor
 

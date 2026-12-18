@@ -279,6 +279,14 @@ static V3 fog_sky_light(V3 Ls, V3 vdir, float tau_up) {
 // One cell: out = extinction (the central copy's), then the light the medium scatters toward the eye, blended across
 // the repeat edge.  The eye ray, the water's reflection and the final mix stay together in this function: split apart,
 // the compiler fuses their multiply-adds differently and the result changes in its last bit.
+// a fog cell's line of sight d meets the water at length tw; where the water is real (cw_round_water) the cell, in
+// the visible world, meets it at its global-map place.  (Out of line: in fog_cell it changes how the compiler fuses
+// that function's arithmetic.)
+static __attribute__((noinline)) float fog_water_t(V3 d, float tw) {
+    if (tw > 1e29f) return tw;
+    float dw = maxf(tw * d.z, 1e-3f);
+    return tw * (WG != 1.0f ? vis_depth(dw) : dw) / dw;
+}
 static void fog_cell(float c, float y, float s, float *out) {
     float Z = zof(s);
     V3 acc = V(0, 0, 0);
@@ -294,6 +302,7 @@ static void fog_cell(float c, float y, float s, float *out) {
         V3 d = mul(dv, 1.0f / dl);
         float t = (Z + D) / d.z;
         float tw = (WATER && d.y > 1e-6f) ? (WY - EYEP.y) / d.y : 1e30f;
+        if (cw_round_water()) tw = fog_water_t(d, tw);
         V3 P, vdir;
         float Fw = 1;
         V3 tint = V(1, 1, 1);

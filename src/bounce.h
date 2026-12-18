@@ -165,10 +165,48 @@ static inline int under_water(V3 o) { return WATER && o.y > WY + 0.5f; }
 // how far along d the ray from o meets the water's surface (1e30: never)
 static inline float water_t(V3 o, V3 d) { return WATER && d.y > 1e-6f ? (WY - o.y) / d.y : 1e30f; }
 
+// THE REFLECTION OF REAL WATER IN A VISIBLE WORLD st_round BUILT (cw_round_water).  The real mirror image, seen
+// through the global map, is the visible world mirrored about the water's global-map place, so what the water shows
+// along the real reflected ray o + t d is what that ray's image under the global map meets in the visible world: a
+// curve, traced as chords.  The shear carries the family of these curves into itself (each curve keeps its picture
+// row's height at every depth), so reflections repeat with the visible world's separations, under the things they
+// mirror.  The curve keeps to its picture column's plane through the eye and bends only in height: at real depth u
+// from the eye its picture height is the eye ray's mirror, linear in visible depth, plus 2 (WY - eye) D / u times a
+// power of the visible depth, so a chord spanning a real depth ratio e^l sags by (1 - gamma) l^2 / 8 of that term.
+// Each chord is as long as keeps the sag under a quarter pixel: long near the horizon, where most of a lake is.
+// Under compression the curve only rises, so it ends once it is above everything.
+// Returns 1 with the hit h on the chord *o + t *d.
+static int refl_curve(V3 *o, V3 *d, Hit *h) {
+    V3 Q0 = *o, rd = *d, a = water_vis_point(Q0);
+    float dq = maxf(Q0.z - EYEP.z, 1e-3f), bend = WG < 1.0f ? 1.0f - WG : 0.0f;
+    for (int k = 0; k < 64; k++) {
+        if (bend > 0 && a.y < VIS_YTOP && rd.y < 0) break;
+        float F = 2 * fabsf(WY - EYEP.y) * D / dq;                         // the bending term, in pixels
+        float l = bend > 0 ? clampf(sqrtf(2.0f / (bend * maxf(F, 1.0f))), 0.02f, 1.0f) : 1e9f;
+        float dn = l < 40 ? dq * expf(l) : 1e30f;
+        float t = rd.z > 1e-6f && dn < 1e29f ? (dn - (Q0.z - EYEP.z)) / rd.z : 1e9f;
+        V3 b = water_vis_point(add(Q0, mul(rd, minf(t, 1e9f)))), ab = sub(b, a);
+        float L = len(ab);
+        if (L > 0) {
+            V3 u = mul(ab, 1.0f / L);
+            if (trace(eye_scene(), a, u, 0, L, ST_CLOSEST, h)) {
+                *o = a;
+                *d = u;
+                return 1;
+            }
+        }
+        if (t >= 1e9f) break;
+        a = b;
+        dq = dn;
+    }
+    return 0;
+}
+
 // light arriving at o from direction d (warped): the closest hit, shaded at lower quality, or the sky.
 // *tout (if not null): the distance to the hit (1e30: none)
 static V3 trace_rad(V3 o, V3 d, int depth, Rng *rng, float *tout) {
     int vf = VIS_FIRST && CW && SCNV;          // CW: o, d are in the visible world (a reflection the eyes follow)
+    int cv = vf && REFL_REAL;                  // ... or the real water's reflected ray, met as its curve (refl_curve)
     VIS_FIRST = 0;
     int fon = FOOT_ON && NEXT_ON;
     float f0 = NEXT_F0, sp = NEXT_SP;
@@ -177,11 +215,11 @@ static V3 trace_rad(V3 o, V3 d, int depth, Rng *rng, float *tout) {
     if (under_water(o)) return mul(slot3(WP, WAT_BODY), lum(sky_irr(V(0, -1, 0))) * 0.5f);
     float tmax = minf(1e9f, water_t(o, d));
     Hit h;
-    if (trace(vf ? eye_scene() : SCN, o, d, 0, tmax, ST_CLOSEST, &h)) {
+    if (cv ? refl_curve(&o, &d, &h) : trace(vf ? eye_scene() : SCN, o, d, 0, tmax, ST_CLOSEST, &h)) {
         if (tout) *tout = h.t;
         return shade_hit(o, d, h, vf, fon, f0, sp, depth, rng);
     }
-    V3 dr = vf ? cw_dir_real(o, d) : w2r(o, d);
+    V3 dr = vf && !cv ? cw_dir_real(o, d) : w2r(o, d);
     if (fon && fabsf(sp) * D > 2.5f) return sky_dirx(dr, depth <= 2, 0, 1);    // a minified sky: its clouds' mean
     return sky_dir(dr, depth <= 2);         // includes the water's mirror of the sky for rays heading down
 }

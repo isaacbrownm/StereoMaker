@@ -276,6 +276,7 @@ static int GI_BOUNCES = 3; static float GI_CLAMP = 6.0f;      // path traced bou
 static st_scene *SCN;
 static st_scene *SCNV;
 static float *TVV;              // the visible triangles (v0, e1, e2)
+static float VIS_YTOP;          // nothing in either world reaches above this height
 static float *SPHV;             // the visible spheres, when they differ from the modelled ones (CW)
 static int HAS_GLASS;
 
