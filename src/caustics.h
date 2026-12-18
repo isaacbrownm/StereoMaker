@@ -260,7 +260,8 @@ void st_caustics(int on, float rpx, float kdisc, int copies) {
         if (!caster_kind(MAT + (size_t)SM[j] * MS)) continue;
         const float *S = SPH + (size_t)j * 4;
         PH_SRC = p;
-        // the shear makes copy k an ellipsoid whose longest half-axis is r (t + sqrt(t^2 + 4)) / 2 < r (1 + t), t = |kA|
+        // the shear makes copy k an ellipsoid whose longest half-axis is r (t + sqrt(t^2 + 4)) / 2 < r (1 + t),
+        // t = |kA|
         for (int k = -copies; k <= copies; k++)
             ph_emit_round(p, k, shear(V(S[0], S[1], S[2]), (float)k), 1.02f * S[3] * (1 + fabsf(k * A)), hk,
                           st, sb);

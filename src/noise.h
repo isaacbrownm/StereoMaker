@@ -1,4 +1,4 @@
-// noise.h - gradient noise, fbm, and the Perlin noise exported for the Python side.
+// noise.h - gradient noise, fbm, and the Perlin noise exported for callers (terrain, textures).
 
 // ------------------------------------------------------------------------------------------------------------------
 // gradient noise (Perlin), optionally periodic in x so a pattern can join its own copies across a repeat
@@ -157,8 +157,8 @@ static float fbmt(V3 p, int oct, float fw) { return fbm_tex(p, oct, fw, 0); }
 static float turbt(V3 p, int oct, float fw) { return fbm_tex(p, oct, fw, 1); }
 
 // ------------------------------------------------------------------------------------------------------------------
-// GEO NOISE for the Python side (geo.perlin2 / perlin3): the same hash, gradients and fade as geo.py, so textures and
-// terrain come out as before, about 30 times faster than numpy on big arrays.  Double precision, like geo.py.
+// GEO NOISE for callers that build terrain and textures (st_perlin2 / st_perlin3): periodic gradient noise in double
+// precision, many points per call.
 static inline uint32_t geo_h32(int64_t i, int64_t j, int64_t k, long long seed) {
     uint32_t hs = (uint32_t)(((uint64_t)seed * 0x9E3779B9ull + 0x632BE5ABull) & 0xFFFFFFFFull);
     uint32_t h = ((uint32_t)i * 0x8DA6B343u) ^ ((uint32_t)j * 0xD8163841u) ^ ((uint32_t)k * 0xCB1AB31Fu) ^ hs;

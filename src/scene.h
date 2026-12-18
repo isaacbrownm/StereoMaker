@@ -1,5 +1,5 @@
 // scene.h - the scene: every array and setting the renderer reads (one scene per process), and the named slots of
-// the parameter arrays the Python side sends.
+// the parameter arrays callers send.
 
 // the picture's size, the eye separation and viewing distance (picture pixels), A = E / D, centre column, horizon row
 static int W, H; static float E, D, A, XC, YH;
@@ -24,7 +24,7 @@ static int NTEX; static Tex *TEXS;
 static float SRGB2LIN[256];
 static float BMIN[3], BMAX[3], CEXT;     // the world slab and how far the scene reaches in copies
 
-// MAT: MS floats per material (Python sends all 52; 49-51 spare)
+// MAT: MS floats per material (callers send all 52; 49-51 spare)
 #define MS 52
 static int NMAT; static float *MAT;
 enum {
@@ -269,9 +269,9 @@ static int GI_BOUNCES = 3; static float GI_CLAMP = 6.0f;      // path traced bou
 
 // TWO WORLDS: the picture's light comes from the world as modelled (SCN), but what the eyes see, and so the depth of
 // every surface in the stereogram, may come from a depth-edited copy of it (SCNV: the same primitives in the same
-// order, moved along their eye rays - roundness.py).  Only the eye's own rays meet SCNV; a hit on primitive p at (u, v)
-// is then lit, shadowed, reflected and textured as the same (p, u, v) of the modelled world.  The central repeat shows
-// exactly the modelled picture; every repeat's depth (its separation) is the edited one.
+// order, moved along their eye rays: st_round builds it).  Only the eye's own rays meet SCNV; a hit on primitive p at
+// (u, v) is then lit, shadowed, reflected and textured as the same (p, u, v) of the modelled world.  The central repeat
+// shows exactly the modelled picture; every repeat's depth (its separation) is the edited one.
 static st_scene *SCN;
 static st_scene *SCNV;
 static float *TVV;              // the visible triangles (v0, e1, e2)

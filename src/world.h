@@ -65,7 +65,7 @@ static inline float foot_px(V3 P) {
 // out of the picture - one patch per repeat at EVERY depth.  Why: the reflex that pulls relaxing eyes into an
 // autostereogram reads only coarse structure (peak 0.22 cycles/degree, nothing above 1: Sheliga, FitzGibbon & Miles
 // 2006), and a repeat of 3-7 degrees puts its fundamental exactly there; a scene whose every surface carries one
-// patch of light per repeat gives that reflex something to pull on at every depth (tools/lock_sim.py measures it).
+// patch of light per repeat gives that reflex something to pull on at every depth.
 // The pattern lives in the repeat's own coordinates: u = copy coordinate (period 1), slanted with height along the
 // sun's direction as a cast shadow is, and ln z / A in depth (a cell is as deep as the repeat is wide there, at any
 // distance).
