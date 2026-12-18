@@ -41,12 +41,12 @@ typedef struct st_scene st_scene;
 // tv: ntri x 9 floats (v0, v1 - v0, v2 - v0); sph: nsph x 4 (centre, radius); flags: ntri + nsph bytes
 static st_scene *st_build(int ntri, const float *tv, int nsph, const float *sph, const unsigned char *flags);
 static void st_free(st_scene *s);
-static int st_nodes(const st_scene *s);
+static inline int st_nodes(const st_scene *s);
 // the world: shear per copy a (= E / D) and the slab [bmin, bmax] the canonical scene fills (y and z are used)
 static void st_set_world(st_scene *s, float a, const float bmin[3], const float bmax[3]);
-static void st_set_copy_extent(st_scene *s, float c);         // how far the canonical scene reaches, in copies
-static void st_set_filter(st_scene *s, st_filter_fn f, void *user);
-static void st_set_implicit(st_scene *s, st_implicit_fn f, void *user);
+static inline void st_set_copy_extent(st_scene *s, float c);         // how far the canonical scene reaches, in copies
+static inline void st_set_filter(st_scene *s, st_filter_fn f, void *user);
+static inline void st_set_implicit(st_scene *s, st_implicit_fn f, void *user);
 
 // trace the canonical scene alone (the core test's reference)
 static inline int st_trace(const st_scene *s, const float o[3], const float d[3], float tmin, float tmax, int mode,
@@ -54,7 +54,7 @@ static inline int st_trace(const st_scene *s, const float o[3], const float d[3]
 // trace the whole sheared world (every copy the ray crosses, nearest first)
 static int st_world(const st_scene *s, const float o[3], const float d[3], float tmin, float tmax, int mode, st_hit *h);
 // the copy being traced (for filters of primitives that exist in some copies only)
-static int st_current_copy(void);
+static inline int st_current_copy(void);
 #endif  // SHEARTRACE_H
 
 // =====================================================================================================================
@@ -535,10 +535,10 @@ static void st_free(st_scene *S) {
     free(S->flags);
     free(S);
 }
-static int st_nodes(const st_scene *S) { return S->tri.nnodes + S->sph.nnodes; }
-static void st_set_filter(st_scene *S, st_filter_fn f, void *user) { S->filter = f; S->fuser = user; }
-static void st_set_implicit(st_scene *S, st_implicit_fn f, void *user) { S->impl = f; S->iuser = user; }
-static void st_set_copy_extent(st_scene *S, float c) { S->cext = c; }
+static inline int st_nodes(const st_scene *S) { return S->tri.nnodes + S->sph.nnodes; }
+static inline void st_set_filter(st_scene *S, st_filter_fn f, void *user) { S->filter = f; S->fuser = user; }
+static inline void st_set_implicit(st_scene *S, st_implicit_fn f, void *user) { S->impl = f; S->iuser = user; }
+static inline void st_set_copy_extent(st_scene *S, float c) { S->cext = c; }
 
 // how far (in copies) the primitives that are not clipped to their repeat reach: max |X| / (a Z) over their points
 static float st_reach(const st_scene *S) {
@@ -800,7 +800,7 @@ ST_INLINE int st_trace_scene(const st_scene *S, const st_ray *r, float tmin, flo
     return st_trace_tree(S, &S->sph, 1, r, tmin, best, mode, h) | f;
 }
 
-static int st_current_copy(void) { return ST_COPY; }
+static inline int st_current_copy(void) { return ST_COPY; }
 
 // a ray already in the canonical scene, traced as copy n
 static int st_trace_as(const st_scene *S, int n, const float o[3], const float d[3], float tmin, float tmax, int mode,

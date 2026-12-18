@@ -5,8 +5,9 @@
 // never shows.  So the layer looks at what it made the way the eyes will: it finds, for every textured pixel, the
 // separation at which the picture's detail best matches itself (normalised cross-correlation of a small window, the
 // test a fusing visual system passes), and compares it with the separation the engine meant.  The share that agrees
-// is how well each thing fuses; a second match nearly as good is a rival depth.  The check is made on a copy at most CHECK_W wide (fusion is judged at a viewing size, not
-// at the pixel), and its findings join the scene's report (compose.h, say()).
+// is how well each thing fuses; a second match nearly as good is a rival depth.  The check is made on a copy at most
+// CHECK_W wide (fusion is judged at a viewing size, not at the pixel), and its findings join the scene's report
+// (compose.h, say()).
 
 #define CHECK_W 960                // the width the picture is judged at
 #define CHECK_WIN 4                // the match window's half size (pixels of the check copy)
