@@ -464,8 +464,23 @@ static void implicit_attach(void) {
     if (SCN) st_set_implicit(SCN, f, 0);
     if (SCNV) st_set_implicit(SCNV, RH_SPH ? rh_sph_hit : f, 0);
 }
-// API: n objects (16 floats each: off, kstep, prec, colA[3], colB[3], tgam, 6 spare), np nodes of program,
-// sphi: per sphere (NSPH), its implicit object or -1.  Call after st_geometry.
+// whether the program from node off (child indices counted from it) stays within its np nodes, so a mistake in it
+// is refused instead of read past the end
+static int program_ok(const float *prog, int np, int off, int node, int depth) {
+    if (off < 0 || off + node >= np || depth > 64) return 0;
+    const float *N = prog + (size_t)(off + node) * IMPN;
+    int op = (int)N[0];
+    if (op >= IM_UNION && op <= IM_SINTER)
+        return (int)N[1] > node && (int)N[2] > node && program_ok(prog, np, off, (int)N[1], depth + 1) &&
+               program_ok(prog, np, off, (int)N[2], depth + 1);
+    if (op >= IM_XFORM && op < IM_MBULB) return (int)N[1] > node && program_ok(prog, np, off, (int)N[1], depth + 1);
+    return 1;
+}
+
+// API: n objects (16 floats each: off, kstep, prec, colA[3], colB[3], tgam, then two morphs of three floats: node + 1
+// (0: none), parameter (0..12), change per copy), np nodes of program, sphi: per sphere (NSPH), its implicit object
+// or -1 (0: none).  An object whose program reaches outside its nodes is left out (its sphere is drawn plain) and said
+// on stderr.  Call after st_geometry.
 void st_implicits(int n, const float *objs, int np, const float *prog, const int *sphi) {
     free(IMPO); free(IMPP); free(SPHI); IMPO = 0; IMPP = 0; SPHI = 0; NIMP = n;
     RD_STALE = 1;
@@ -481,6 +496,7 @@ void st_implicits(int n, const float *objs, int np, const float *prog, const int
             ob->mn[c] = q[10 + 3 * c] > 0 ? (int)q[10 + 3 * c] - 1 : -1;
             ob->mp[c] = (int)q[11 + 3 * c];
             ob->mr[c] = q[12 + 3 * c];
+            if (ob->mp[c] < 0 || ob->mp[c] >= 13) ob->mn[c] = -1;      // a parameter a node does not have
         }
         if (ob->mn[0] < 0 && ob->mn[1] >= 0) {     // a single morph sits in channel 0
             ob->mn[0] = ob->mn[1];
@@ -490,7 +506,16 @@ void st_implicits(int n, const float *objs, int np, const float *prog, const int
         }
     }
     IMPP = malloc(sizeof(float) * IMPN * (size_t)np); memcpy(IMPP, prog, sizeof(float) * IMPN * (size_t)np);
-    SPHI = malloc(sizeof(int) * (size_t)(NSPH + 1)); memcpy(SPHI, sphi, sizeof(int) * (size_t)NSPH); NSPHI = NSPH;
+    SPHI = malloc(sizeof(int) * (size_t)(NSPH + 1)); NSPHI = NSPH;
+    for (int j = 0; j < NSPH; j++) {
+        int k = sphi ? sphi[j] : -1;
+        if (k >= n) k = -1;
+        if (k >= 0 && !program_ok(prog, np, IMPO[k].off / IMPN, 0, 0)) {
+            fprintf(stderr, "st_implicits: object %d's program reaches outside its %d nodes: left out\n", k, np);
+            k = -1;
+        }
+        SPHI[j] = k;
+    }
     implicit_attach();
 }
 
@@ -515,5 +540,7 @@ void st_relief_eval(int kind, int oct, int px, int n, const float *pts, float *o
 
 // tools: implicit object k's field at a list of canonical points (bounds, slices, tests)
 void st_implicit_eval(int k, int n, const float *pts, float *out) {
+    if (k < 0 || k >= NIMP) return;
+    IM_MN0 = IM_MN1 = -1;                                    // (the shading of a copy may have left its morph set)
     for (int i = 0; i < n; i++) out[i] = ie(IMPP + IMPO[k].off, 0, V(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]), 0);
 }
