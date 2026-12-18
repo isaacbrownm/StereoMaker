@@ -10,6 +10,8 @@ static float *DEPTHBUF;    // 3 per pixel: mean ln(modelled depth D + z) of its 
 // ------------------------------------------------------------------------------------------------------------------
 // CAMERA AND SCENE
 
+static void world_place(void);
+
 void st_camera(int w, int h, float e, float d, float xc, float yh) {
     W = w;
     H = h;
@@ -20,8 +22,10 @@ void st_camera(int w, int h, float e, float d, float xc, float yh) {
     YH = yh;
     EYEP = V(0, 0, -D);
     RD_STALE = 1;
+    LG_DIRTY = 1;
     noise_init(1234);
     DET_K = w / 7680.0f;
+    if (SCN) world_place();             // a scene already given: its shear, slab and reach follow the new camera
 }
 
 // a triangle given by its three corners (9 floats), stored as v0, e1, e2
@@ -177,6 +181,25 @@ static float copy_extent(const float *tri, const float *pmn, const float *pmx) {
         cext = maxf(cext, maxf(maxf(fabsf(c1), fabsf(c2)), maxf(fabsf(c3), fabsf(c4))));
     }
     return cext + 0.02f;
+}
+
+// the canonical scene placed again in the sheared world, for a camera that changed after it was given
+static void world_place(void) {
+    float *pmn = malloc(sizeof(float) * 3 * (NPRIM + 1)), *pmx = malloc(sizeof(float) * 3 * (NPRIM + 1));
+    float *tri = malloc(sizeof(float) * 9 * (NTRI + 1));
+    for (int p = 0; p < NPRIM; p++) prim_bounds(p, pmn + p * 3, pmx + p * 3);
+    for (int i = 0; i < NTRI; i++) for (int a = 0; a < 3; a++) {          // the corners again, from v0 and the edges
+        const float *t = TV + i * 9;
+        tri[i * 9 + a] = t[a];
+        tri[i * 9 + 3 + a] = t[a] + t[3 + a];
+        tri[i * 9 + 6 + a] = t[a] + t[6 + a];
+    }
+    world_slab(pmn, pmx);
+    CEXT = copy_extent(tri, pmn, pmx);
+    world_setup(SCN, BMIN, BMAX, CEXT);
+    free(pmn);
+    free(pmx);
+    free(tri);
 }
 
 // The canonical scene: ntri triangles (9 floats: corners; tnrm: 9 floats of vertex normals; tuv (may be 0): 6 floats
