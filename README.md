@@ -17,6 +17,16 @@ make
 ./stereomaker examples/night_village.sm --size 3840x2160 --quality best
 ```
 
+## Gallery
+
+Relax your eyes and look through the screen. Each picture is 1920×1080, rendered straight from the scene file of the same name in `examples/`.
+
+![golden bridge](docs/gallery/golden_bridge.jpg)
+![night village](docs/gallery/night_village.jpg)
+![moonlit lake](docs/gallery/moonlit_lake.jpg)
+![golden forest](docs/gallery/golden_forest.jpg)
+![starry village](docs/gallery/starry_village.jpg)
+
 ## What's inside
 
 - **A path tracer built for repeats.** The whole picture is rendered as one periodic world under the stereo shear, using an AVX2 BVH (`src/sheartrace.h`). Every copy gets identical geometry, lighting, shadows and reflections, so the copies always fuse. Twin pixels are averaged, which also halves the noise.
