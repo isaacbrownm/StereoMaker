@@ -81,8 +81,8 @@ scene. So a gain counts only if it holds across the scenes, not in one.
 
 | probe | fuses at (mean change) | rival share | perceived depth (roundness.md budget) | thing relief |
 |---|---|---|---|---|
-| 1: NEAR_SEP 0.40 -> 0.50 | +5.40 points, up in 5/5 scenes | -4.22 points | -16% | -5 to -14% |
-| 1: NEAR 0.50, FAR 0.93 -> 0.95 | +5.14 points, up in 5/5 | -4.42 points | -9% | -1 to -14% |
+| 1: NEAR_SEP 0.40 -> 0.50 | +5.40 points, up in 5/5 scenes | -4.22 points | -16% mean (-13 to -17%) | -5 to -14% |
+| 1: NEAR 0.50, FAR 0.93 -> 0.95 | +5.14 points, up in 5/5 | -4.42 points | -10% mean (-7 to -13%) | -1 to -14% |
 | 2: one coarser octave added (weight 1.4) | +0.84 points, up in 5/5 | +0.18 points | unchanged | unchanged |
 
 ## The top three, with a plan each
