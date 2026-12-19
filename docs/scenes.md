@@ -61,7 +61,7 @@ Every thing takes `at=`, `seed=`, `count=`, `turn=` (degrees), `fit=keep` and `n
 | `bush` | `size=`, `material=`, `color=` |
 | `rock` / `boulder` | `size=`, `material=` |
 | `fern`, `flower`, `mushroom` | `size=` / `height=`, `material=` |
-| `house` | `style=` cottage, stone, brick, village, barn; `width=`, `depth=`, `height=` |
+| `house` | `style=` cottage, stone, brick, village, barn; `width=`, `depth=`, `height=`; `lit=` (the share of windows lit from within: 0 to 1; more are lit at night) |
 | `lantern` | `height=`, `color=`, `brightness=` (a post with a glowing lamp) |
 | `lamp` | `radius=`, `color=`, `brightness=`, `bulb=no` (a bare light) |
 | `sphere`, `box`, `cylinder`, `cone` | `radius=`, `size=` (one or three numbers), `height=`, `material=`, `color=` |

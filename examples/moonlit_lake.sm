@@ -2,7 +2,8 @@
 picture 1920 1080
 quality good
 look night
-camera horizon=0.5
+camera height=3 horizon=0.45
+stereo period=1/6
 sky moon=1 stars=1 milky=0.7 clouds=0.3
 
 water level=-0.15 from=16 to=120
@@ -10,13 +11,12 @@ ground meadow hills=0.5 bumps=0.05
 
 grass from=4 to=16 height=0.4
 flowers color=white from=4 to=14 density=0.5
-reeds from=13 to=19 density=1.5
+reeds from=14 to=19 density=1.2
 lilies from=17 to=40
 rocks from=6 to=16
 
-tree species=cypress at=0,9 height=8
-tree species=cypress at=-0.5,13 height=10
-bush at=0.5,7 size=0.8
-forest species=pine from=122 to=150 height=16 density=1.2
+tree species=cypress at=-0.3,14 height=6
+bush at=0.6,8 size=0.6
+forest species=pine from=122 to=150 height=11 density=1.2
 mountains distance=600 snow=0.6
-fireflies from=5 to=20 count=40
+fireflies from=5 to=20 count=24 brightness=0.7
