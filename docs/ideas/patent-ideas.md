@@ -137,7 +137,7 @@ everything, and the far end cannot win it back.
 | 0.45 / 0.96 | +2.21 | -0.75 | plain -7% (example equal; lake, crowd, night +2 to +8%) |
 | 0.48 / 0.96 | +3.51 | -2.02 | plain -11% |
 | 0.48 / 0.97 | +3.58 | -2.29 | plain -11% |
-| 0.50 / 0.93 | +5.40 | -4.22 | -16% to -18% |
+| 0.50 / 0.93 | +5.40 | -4.22 | -13% (plain) to -17% |
 | 0.50 / 0.97 | +4.88 | -4.55 | plain -13% |
 
 If you value easy fusion over the last tenth of depth, 0.45 / 0.96 is the mildest step, and 0.48 / 0.96 follows the
