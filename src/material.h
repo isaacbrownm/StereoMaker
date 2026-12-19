@@ -35,10 +35,12 @@ static inline int img_on(const float *M, int slot) { return M[slot] > 0 && (int)
 
 // ------------------------------------------------------------------------------------------------------------------
 // SURFACE DETAIL: a fine relief and shade variation fixed to the surface (a function of the canonical point alone, so
-// every repeat and both eyes see the same), sized in picture pixels at every depth: two octaves of noise, the scale
-// chosen from the depth and blended between powers of two so it never jumps.  On pieces wrapped into the repeat frame
-// (repeat_cells) the noise runs along the copy coordinate with a whole number of cells per repeat, so it joins its
-// copies.
+// every repeat and both eyes see the same), sized in picture pixels at every depth: three octaves of noise of equal
+// weight, the scale chosen from the depth and blended between powers of two so it never jumps.  The band is broad on
+// purpose: grain of one size makes the match of a window with its neighbours rise and fall in humps (rival depths),
+// while grain of many sizes gives one clear peak (random dots of many sizes ease fusion: US5371627, Bruckstein et al.).
+// On pieces wrapped into the repeat frame (repeat_cells) the noise runs along the copy coordinate with a whole number
+// of cells per repeat, so it joins its copies; the coarse octave needs two cells per repeat at least.
 
 // octave j of the detail noise at canonical point Pc
 static float det_octave(V3 Pc, int wrapped, int j) {
@@ -51,11 +53,12 @@ static float det_octave(V3 Pc, int wrapped, int j) {
         float qx = (cc + 0.5f) * per;
         float qy = Pc.y * sc / z;
         float qz = sc * logf(z);
-        return noise3q(qx, qy, qz, per) + 0.5f * noise3q(qx * 2, qy * 2 + 3.1f, qz * 2 + 1.7f, per * 2);
+        float coarse = per >= 2 ? noise3q(qx * 0.5f + 7.3f, qy * 0.5f + 1.1f, qz * 0.5f + 4.9f, per / 2) : 0;
+        return noise3q(qx, qy, qz, per) + noise3q(qx * 2, qy * 2 + 3.1f, qz * 2 + 1.7f, per * 2) + coarse;
     }
     float s = exp2f((float)j);
     V3 q = mul(Pc, 1.0f / s);
-    return noise3(q) + 0.5f * noise3(add(mul(q, 2.0f), V(3.1f, 1.7f, 5.3f)));
+    return noise3(q) + noise3(add(mul(q, 2.0f), V(3.1f, 1.7f, 5.3f))) + noise3(add(mul(q, 0.5f), V(7.3f, 1.1f, 4.9f)));
 }
 
 // the detail height at canonical point Pc; *cell: the size of one cell in world units there (for the slope)
