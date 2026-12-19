@@ -45,6 +45,7 @@ void asset_mushroom(V3 base, float size, int seed);
 void asset_ivy(V3 o, V3 up, V3 across, float height, float width, int seed);   // a sheet of ivy on a wall face
 
 // --- built structures (assets_built.c)
+extern float HOUSE_LIT;
 void asset_house(V3 base, float width, float depth, float height, float rot, const char *style, int seed);
 void asset_wall(float z, float height, float thick, int stones_per_repeat, const char *style, int seed);
 void asset_bridge(float z, float height, float width, int arches_per_repeat, const char *style, int seed);

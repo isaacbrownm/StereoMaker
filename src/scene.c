@@ -140,7 +140,7 @@ static int getmat(Line *L, const char *def) {
         int k = mat_find(nm);
         if (k < 0) {
             Material mm = SC.mat[m];
-            snprintf(mm.name, sizeof mm.name, "%s", nm);
+            snprintf(mm.name, sizeof mm.name, "%.31s", nm);
             mm.color = c; mm.color2 = scl(c, 0.6f);
             if (maxc(mm.emit) > 0) mm.emit = scl(c, maxc(mm.emit));
             k = mat_add(&mm);
@@ -370,7 +370,9 @@ static void p_house(Line *L, V3 p, int seed) {
         w *= s; d *= s; h *= s;
     }
     const char *style = get(L, "style");
+    HOUSE_LIT = getf(L, "lit", -1);
     asset_house(p, w, d, h, getf(L, "turn", 0) * PI / 180, style ? style : "village", seed);
+    HOUSE_LIT = -1;
 }
 static void p_lantern(Line *L, V3 p, int seed) {
     asset_lantern(p, getf(L, "height", 1.6f), getc_(L, "color", v3(1, 0.55f, 0.2f)), getf(L, "brightness", 1), seed);

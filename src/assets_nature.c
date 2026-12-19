@@ -29,7 +29,7 @@ static int card_mat(int leafmat) {
     int i = mat_find(nm);
     if (i >= 0) return i;
     Material m = SC.mat[leafmat];
-    snprintf(m.name, sizeof m.name, "%s", nm);
+    snprintf(m.name, sizeof m.name, "%.31s", nm);
     m.alpha = 1;
     return mat_add(&m);
 }
@@ -119,7 +119,7 @@ void asset_mountains(float dist, float height, float snow, int mat, int seed) {
         char nm[40];
         snprintf(nm, sizeof nm, "mountain snow %.2f", snow);
         mat = mat_find(nm);
-        if (mat < 0) { Material m = SC.mat[m0]; snprintf(m.name, sizeof m.name, "%s", nm); m.moss = snow; m.color3 = v3(0.9f, 0.92f, 0.96f); mat = mat_add(&m); }
+        if (mat < 0) { Material m = SC.mat[m0]; snprintf(m.name, sizeof m.name, "%.31s", nm); m.moss = snow; m.color3 = v3(0.9f, 0.92f, 0.96f); mat = mat_add(&m); }
     }
     mb_material(mat);
     int nz = 40, nc = 160, base = mb_vmark();

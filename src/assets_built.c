@@ -401,6 +401,7 @@ void asset_lantern(V3 base, float height, V3 color, float brightness, int seed) 
 }
 
 // ====================================================================================================== houses
+float HOUSE_LIT = -1;   // the share of windows lit from within (below 0: the style's own, more at night)
 enum { H_COTTAGE, H_STONE, H_BRICK, H_VILLAGE, H_BARN };
 enum { O_WIN, O_DOOR, O_ATTIC, O_BIGDOOR, O_LOFT };
 typedef struct { float s0, s1, h0, h1; int kind, lit, arch; } Open;     // arch: h1 is the crown
@@ -1388,7 +1389,7 @@ void asset_house(V3 base, float width, float depth, float height, float rot, con
     h->win_h = h->win_w * rr(r, 1.3f, 1.6f);
     h->door_w = rr(r, 0.92f, 1.05f);
     h->door_h = rr(r, 2.0f, 2.15f);
-    h->lit_p = h->style == H_BARN ? 0.3f : 0.62f;
+    h->lit_p = HOUSE_LIT >= 0 ? HOUSE_LIT : (h->style == H_BARN ? 0.3f : 0.62f) * (SC.sky.night ? 1.4f : 1);
     h->rd = h->style == H_STONE ? 0.24f : 0.15f;
     switch (h->style) {
     case H_COTTAGE:
