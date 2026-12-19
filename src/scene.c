@@ -177,26 +177,26 @@ static void mood(const char *m) {
     S->clouds = 0.5f; S->cloud_cover = 0.4f; S->stars = 0; S->milky = 0; S->moon = 0; S->night = 0; S->glow = 0;
     S->atmo_sun = vs(0); S->atmo_gain = 1; S->sun_rad = vs(0); S->tint = vs(1); S->turbidity = 2.5f;
     F->density = 0.0015f; F->height = 40; F->mist = 0; F->color = vs(1); F->anisotropy = 0.6f; F->shafts = 1;
-    K->warmth = 0; K->bloom = 0.04f; K->contrast = 1; K->saturation = 1; K->exposure = 0; K->punch = 0.8f;
+    K->warmth = 0; K->bloom = 0.04f; K->contrast = 1; K->saturation = 1; K->exposure = 0; K->punch = 0.8f; K->lamps = 1;
     if (!strcasecmp(m, "day")) {
         S->sun_dir = sun_from(35, 48); S->clouds = 0.7f; S->cloud_cover = 0.35f; F->density = 0.0006f;
     } else if (!strcasecmp(m, "golden")) {
         S->sun_dir = sun_from(160, 9); S->turbidity = 3.5f; F->density = 0.004f; F->height = 30;
-        F->color = v3(1, 0.84f, 0.62f); K->warmth = 0.4f; K->bloom = 0.06f; S->clouds = 0.5f;
+        F->color = v3(1, 0.84f, 0.62f); K->warmth = 0.4f; K->bloom = 0.06f; S->clouds = 0.4f; S->cloud_cover = 0.25f;
     } else if (!strcasecmp(m, "sunset")) {
-        S->sun_dir = sun_from(172, 3); S->turbidity = 4; S->glow = 0.6f; S->clouds = 0.9f; S->cloud_cover = 0.45f;
+        S->sun_dir = sun_from(172, 3); S->turbidity = 4; S->glow = 0.6f; S->clouds = 0.8f; S->cloud_cover = 0.3f;
         F->density = 0.003f; F->color = v3(1, 0.85f, 0.7f); K->warmth = 0.45f; K->bloom = 0.07f; K->saturation = 1.08f;
     } else if (!strcasecmp(m, "dusk")) {
         S->atmo_sun = sun_from(185, -3.5f); S->atmo_gain = 3; S->sun_dir = sun_from(200, 30);
         S->sun_rad = v3(0.25f, 0.22f, 0.45f); S->stars = 0.5f; S->clouds = 0.8f; S->cloud_cover = 0.4f; S->glow = 0.3f;
-        F->density = 0.002f; F->color = v3(0.85f, 0.8f, 1.0f); K->bloom = 0.08f; K->saturation = 1.05f;
+        F->density = 0.002f; F->color = v3(0.85f, 0.8f, 1.0f); K->bloom = 0.08f; K->saturation = 1.05f; K->lamps = 0.3f;
         S->night = 1;
     } else if (!strcasecmp(m, "night")) {
         S->atmo_sun = vs(0); S->atmo_gain = 0; S->tint = v3(0.7f, 0.85f, 1.25f); K->exposure = -2.0f;
-        S->sun_dir = sun_from(200, 35); S->sun_rad = v3(0.05f, 0.065f, 0.11f);
+        S->sun_dir = sun_from(25, 38); S->sun_rad = v3(0.05f, 0.065f, 0.11f);
         S->stars = 1; S->milky = 0.6f; S->moon = 1; S->moon_u = 0.5f; S->moon_e = 0; S->moon_size = 0.011f;
         S->clouds = 0.35f; S->cloud_cover = 0.3f; S->night = 1;
-        F->density = 0.0015f; F->color = v3(0.7f, 0.8f, 1.0f); K->bloom = 0.09f; K->contrast = 1.03f; K->punch = 0.9f; K->saturation = 0.85f; K->warmth = -0.3f;
+        F->density = 0.0015f; F->color = v3(0.7f, 0.8f, 1.0f); K->bloom = 0.09f; K->contrast = 1.03f; K->punch = 0.9f; K->saturation = 0.85f; K->warmth = -0.3f; K->lamps = 0.08f;
     } else if (!strcasecmp(m, "mist")) {
         S->sun_dir = sun_from(150, 20); S->turbidity = 6; F->density = 0.02f; F->height = 15; F->mist = 0.04f; F->mist_h = 1.5f;
         S->clouds = 0.9f; S->cloud_cover = 0.7f; K->punch = 0.5f; K->saturation = 0.9f;
@@ -204,7 +204,7 @@ static void mood(const char *m) {
         S->atmo_sun = sun_from(180, -2); S->atmo_gain = 2.5f; S->sun_dir = sun_from(210, 25);
         S->sun_rad = v3(0.35f, 0.3f, 0.5f); S->clouds = 1; S->cloud_cover = 0.5f; S->cloud_height = 0.25f;
         S->stars = 0.7f; S->glow = 0.5f; S->night = 1; S->tint = v3(0.95f, 0.85f, 1.15f);
-        F->density = 0.0025f; F->color = v3(0.9f, 0.8f, 1.0f); K->bloom = 0.1f; K->saturation = 1.06f;
+        F->density = 0.0025f; F->color = v3(0.9f, 0.8f, 1.0f); K->bloom = 0.1f; K->saturation = 1.06f; K->lamps = 0.35f;
     } else say("error", "line %d: no look \"%s\" (day, golden, sunset, dusk, night, mist, storybook); golden used", LINE_NO, m);
 }
 
@@ -351,7 +351,7 @@ static void p_flower(Line *L, V3 p, int seed) { asset_flower(p, getf(L, "height"
 static void p_mush(Line *L, V3 p, int seed) { asset_mushroom(p, getf(L, "size", 0.1f), seed); }
 static void p_house(Line *L, V3 p, int seed) {
     float per = period_m(p.z);
-    float w = getf(L, "width", fminf(per * 0.7f, 6)), d = getf(L, "depth", w * 0.8f), h = getf(L, "height", w * 0.9f);
+    float w = getf(L, "width", fminf(per * 0.6f, 7)), d = getf(L, "depth", w * 0.8f), h = getf(L, "height", w * 1.05f);
     if (w > per * 0.95f && !(get(L, "fit") && !strcasecmp(get(L, "fit"), "keep"))) {
         float s = per * 0.9f / w;
         say("fixed", "line %d: the house was %.1fx too wide for the repeat at %.0f m (%.1f m): shrunk to fit", L->line, w / (per * 0.9f), p.z, per);
@@ -474,7 +474,10 @@ static void fireflies(Line *L) {
         float y = terrain_h(x, z) + h0 + (h1 - h0) * rng_f(&r);
         if (SC.water.on && z > SC.water.from) y = fmaxf(y, SC.water.level + h0);
         float s = 0.6f + 0.8f * rng_f(&r);
-        asset_lamp_light(v3(x, y, z), 0.012f * (0.7f + 0.6f * rng_f(&r)) * fmaxf(1, z / 15), col, 0.02f * b * s * fmaxf(1, z / 15), 1);
+        // a glowing point a few times brighter than the lit scene around it, never more than a pixel or two
+        float rad = fmaxf(0.008f * (0.7f + 0.6f * rng_f(&r)), 1.3f * (z - SC.st.z0) / SC.st.f);
+        float bright = 20 * b * s;                                       // radiance of the ball (before the scene's lamp strength)
+        asset_lamp_light(v3(x, y, z), rad, col, bright * PI * rad * rad, 1);
     }
     say("note", "line %d: %d fireflies", L->line, n);
 }
@@ -521,13 +524,13 @@ static void pass2(Line *L) {
         Look *K = &SC.look;
         K->exposure = getf(L, "exposure", K->exposure); K->contrast = getf(L, "contrast", K->contrast);
         K->saturation = getf(L, "saturation", K->saturation); K->warmth = getf(L, "warmth", K->warmth);
-        K->bloom = getf(L, "bloom", K->bloom); K->punch = getf(L, "punch", K->punch);
+        K->bloom = getf(L, "bloom", K->bloom); K->punch = getf(L, "punch", K->punch); K->lamps = getf(L, "lamps", K->lamps);
         K->lift = getc_(L, "lift", K->lift); K->gain = getc_(L, "gain", K->gain);
     } else if (!strcmp(w, "exposure")) {
         if (L->nplain) SC.look.exposure = num(L->plain[0], 0);
     } else if (!strcmp(w, "ground")) {
         if (L->nplain && !strcasecmp(L->plain[0], "none")) return;
-        get(L, "hills"); get(L, "bumps"); get(L, "hill_size");   // read before anything stands on it
+        get(L, "hills"); get(L, "bumps"); get(L, "hill_size"); get(L, "terrace");   // read before anything stands on it
         const char *pm = L->nplain ? L->plain[0] : 0;
         int m;
         if (pm && !get(L, "material")) { m = mat_find(pm); if (m < 0) { say("error", "line %d: no material \"%s\"; meadow used", L->line, pm); m = mat_find("meadow"); } }
@@ -640,6 +643,8 @@ int scene_load(const char *path, int W, int H, int quality_override, int *spp_ou
             Line *L = &lines[i];
             TERRAIN.hills = getf(L, "hills", TERRAIN.hills); TERRAIN.rough = getf(L, "bumps", TERRAIN.rough);
             TERRAIN.scale = getf(L, "hill_size", TERRAIN.scale);
+            float tr[2];
+            if (getv(L, "terrace", tr, 2) == 2) { TERRAIN.terrace_z = tr[0]; TERRAIN.terrace_h = tr[1]; }
             for (int j = 0; j < L->nkv; j++) L->used[j] = 0;
         }
     for (int i = 0; i < nl; i++) { lines[i].nplain = lines[i].nplain; pass2(&lines[i]); }

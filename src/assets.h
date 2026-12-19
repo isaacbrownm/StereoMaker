@@ -21,6 +21,7 @@ typedef struct {
     float scale;        // their size along the depth (m)
     float rough;        // small bumps (m)
     float flat_near;    // the ground near the viewer stays this flat (0..1)
+    float terrace_z, terrace_h;   // a step up in the land (behind a retaining wall): from this depth, this much higher
     int seed;
 } Terrain;
 extern Terrain TERRAIN;

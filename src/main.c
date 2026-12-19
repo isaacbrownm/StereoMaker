@@ -65,6 +65,7 @@ int main(int argc, char **argv) {
     render(&fr, spp, 1);
     post_twins(&fr);
     if (denoise) { post_denoise(&fr, spp); post_twins(&fr); }
+    post_glows(&fr);
     unsigned char *px = malloc(n * 3);
     post_finish(&fr, px);
     snprintf(path, sizeof path, "%s.png", base);

@@ -181,20 +181,84 @@ static float star_layer(float u, float e, float cells_u, float cells_e, float de
 }
 
 // clouds on a deck: x across (periodic in u), y the distance on the deck (1 / tan e)
-static float cloud_density(float u, float e, int cells) {
-    if (e <= 0.005f) return 0;
-    float dist = 1 / tanf(e);
-    V3 p = v3(u * cells, dist * 0.6f, 0.37f);
-    float n = fbm3_px(p, 4, cells);
-    float shape = fbm3_px(v3(u * (cells / 2 > 0 ? cells / 2 : 1), dist * 0.25f, 7.1f), 3, cells / 2 > 0 ? cells / 2 : 1);
-    float cover = SC.sky.cloud_cover;
-    float d = sat((n * 0.9f + shape * 0.6f + (cover - 0.5f) * 1.1f) * 2.2f);
-    // thinning toward the zenith, gathering in the band
-    float band = SC.sky.cloud_height > 0 ? expf(-sq((e - SC.sky.cloud_height) / 0.22f)) : 1;
-    return d * band * sstep(0.0f, 0.05f, e);
+
+
+// ------------------------------------------------------------------------------------------------ the cloud layer
+// A slab of cumulus between CL0 and CL1 metres up, marched along the view.  Across the view its coordinate is the
+// copy phase u (so the clouds repeat exactly with the picture, as anything at infinity must); along it, distance
+// and height in metres.  Density: a coverage-thresholded fractal with a flat base and a rounded top; light: a short
+// march toward the sun (Beer and powder), the sky's light from above, a silver lining toward the sun.
+#define CL0 1400.0f
+#define CL1 2700.0f
+static float cloud_dens(float X, float y, float z, int cells, float cover) {
+    float h = (y - CL0) / (CL1 - CL0);
+    if (h <= 0 || h >= 1) return 0;
+    const float Ls = 420;
+    // the shape: big rounded masses (a low fractal) eroded by billows at the edges
+    float n = 0.5f + 0.5f * fbm3_px(v3(X, z / Ls, y / Ls * 0.8f + 1.7f), 4, cells);
+    float base = sstep(0.0f, 0.12f, h), top = sstep(1.0f, 0.35f, h);
+    // the cloud thins with height: mass needed to reach up
+    float d = (n - (1 - cover)) * 3 - (1 - base) - (1 - top) - 0.3f * h;
+    if (d <= -0.15f) return 0;
+    float er = fabsf(fbm3_px(v3(X * 4, z / Ls * 4, y / Ls * 4), 3, cells * 4));
+    d -= 0.12f * er * (1 - sat(d * 4));
+    return sat(d * 4);
+}
+static V3 cloud_march(V3 d, float u, V3 bg) {
+    const Sky *S = &SC.sky;
+    if (d.y < 0.012f) return bg;
+    float t0 = CL0 / d.y, t1 = fminf(CL1 / d.y, 30000);
+    if (t0 > 30000) return bg;
+    const int cells = 2, N = 40;
+    float cover = clampf(S->cloud_cover, 0, 1) * 0.5f + 0.22f;
+    float X = u * cells;
+    V3 sd = norm(S->atmo_sun.y < -0.5f ? S->sun_dir : S->sun_dir);
+    float mu = dot(d, sd);
+    // phase: forward lobe (silver lining) + broad back scatter
+    float ph = 0.6f * (1 - 0.64f) / powf(1 + 0.64f - 1.6f * mu, 1.5f) + 0.4f * (1 - 0.04f) / powf(1.04f + 0.4f * mu, 1.5f);
+    ph /= 4 * PI;
+    V3 sunc = S->sun_rad;
+    V3 skyup = add(S->ambient, scl(S->ambient, 0.3f));          // light from the sky above
+    V3 skydn = scl(S->ground_col, 1.2f);                         // and from the land below
+    // the low sun's glow on the undersides
+    float se = asinf(clampf(norm(S->atmo_sun).y, -1, 1));
+    float glow = sstep(0.2f, -0.06f, se) * (S->night ? 0.2f : 1);
+    V3 glowc = scl(mul(SUN_T, v3(1, 0.5f, 0.3f)), ESUN * 0.04f * glow * S->atmo_gain);
+    float dt = (t1 - t0) / N, jit = h01(hash32((uint32_t)(u * 4096) * 7919u + (uint32_t)(d.y * 65536)));
+    float T = 1;
+    V3 acc = vs(0);
+    const float sigma = 0.004f * fmaxf(S->clouds, 0.05f) + 0.004f;
+    for (int i = 0; i < N && T > 0.01f; i++) {
+        float t = t0 + (i + jit) * dt;
+        float y = d.y * t, z = d.z * t;
+        float rho = cloud_dens(X, y, z, cells, cover);
+        if (rho <= 0) continue;
+        // toward the sun: three steps
+        float od = 0;
+        for (int k = 1; k <= 3; k++) {
+            float s = 120.0f * k * k;
+            float ys = y + sd.y * s, zs = z + sd.z * s;
+            float Xs = X + sd.x * s / fmaxf(SC.st.k * fmaxf(z, 1), 1) * cells;
+            od += cloud_dens(Xs, ys, zs, cells, cover) * sigma * 120.0f * (2 * k - 1);
+        }
+        float h = (y - CL0) / (CL1 - CL0);
+        float beer = expf(-od) , powder = 1 - expf(-od * 2 - 0.3f);
+        // single scattering, and the light scattered many times inside (a softer, deeper lobe)
+        float ms = expf(-od * 0.22f) * 0.55f;
+        V3 Ls = add(scl(sunc, (ph * beer * (0.35f + 0.65f * powder) * 4 * PI * 0.9f + ms * 0.5f)),
+                    add(scl(skyup, 0.55f + 0.45f * h), scl(skydn, 1 - h)));
+        Ls = add(Ls, scl(glowc, (1 - h) * (1 - h)));
+        float a = 1 - expf(-rho * sigma * dt);
+        acc = add(acc, scl(Ls, T * a));
+        T *= 1 - a;
+    }
+    if (dot(S->cloud_col, S->cloud_col) > 0) acc = mul(acc, S->cloud_col);
+    // far clouds fade into the haze of the sky behind them
+    float fade = sstep(0.045f, 0.16f, d.y);
+    return lerp3(bg, add(scl(bg, T), acc), fade);
 }
 
-V3 sky_picture(V3 d, float u) {
+static V3 sky_picture_raw(V3 d, float u) {
     const Sky *S = &SC.sky;
     V3 L = sky_radiance(d);
     float e = asinf(clampf(d.y, -1, 1));
@@ -242,30 +306,46 @@ V3 sky_picture(V3 d, float u) {
         float r = S->sun_size * SC.st.f * 2.5f, dd = sqrtf(dx * dx + dy * dy);
         L = add(L, scl(SUN_T, (sstep(r, r - 1.5f, dd) * 40 + expf(-dd / (r * 2)) * 2.5f) * S->sun_disc));
     }
-    // clouds
-    if (S->clouds > 0) {
-        int cells = 3;
-        float dens = cloud_density(u, e, cells) * S->clouds;
-        if (dens > 0.002f) {
-            // light: toward the sun on the deck the cloud is thinner; the sun's side is brighter
-            V3 as = norm(S->atmo_sun);
-            float se = asinf(clampf(as.y, -1, 1));
-            float dens2 = cloud_density(u + 0.004f * (as.x >= 0 ? 1 : -1), e + 0.03f * (se > e ? 1 : -1), cells) * S->clouds;
-            float lit = sat(1 - (dens2 - dens) * 2.2f - dens2 * 0.5f);
-            float mu = dot(d, as);
-            float silver = powf(sat(mu), 12) * 3 + powf(sat(mu), 3) * 0.6f;
-            V3 sunc = mul(SC.sky.sun_rad, vs(1));
-            if (S->night) { sunc = scl(S->sun_rad, 0.04f + 0.04f * S->moon); silver *= 0.3f; }
-            V3 amb = lerp3(S->ambient, mul(scl(lut(e, 1.2f), S->sky_gain * S->atmo_gain), S->tint), 0.5f);
-            V3 cc = add(scl(sunc, (0.18f + 0.55f * lit) * (0.4f + silver)), scl(amb, 1.1f));
-            if (S->night) cc = add(scl(L, 1.3f), scl(sunc, (0.18f + 0.55f * lit) * (0.4f + silver)));   // moonlit: a little brighter than the sky
-            if (dot(S->cloud_col, S->cloud_col) > 0) cc = mul(cc, S->cloud_col);
-            // low sun: the undersides glow
-            float under = sstep(0.25f, -0.05f, se);
-            cc = add(cc, scl(mul(SUN_T, v3(1, 0.55f, 0.35f)), under * (1 - lit) * 0.8f * ESUN * 0.05f));
-            float a = 1 - expf(-dens * 4);
-            L = lerp3(L, cc, a);
+    // clouds: a lit, volumetric layer (one in every repeat: its across-coordinate is the copy phase u)
+    if (S->clouds > 0) L = cloud_march(d, u, L);
+    return L;
+}
+
+// ------------------------------------------------------------------------------------------------- the sky, baked
+// What the picture's sky shows depends only on the elevation and the copy phase, so it is computed once, on a grid
+// twice as fine as the picture's pixels (stars stay sharp), and looked up.  Directions outside it are computed.
+static V3 *TAB;
+static int TU, TE;
+static float TE0, TE1;
+void sky_bake(void) {
+    free(TAB); TAB = 0;
+    const Stereo *st = &SC.st;
+    if (st->f <= 0 || st->period_px <= 0) return;
+    float top = atanf(st->hrow / st->f), bot = atanf((st->H - st->hrow) / st->f);
+    TE0 = -0.03f; TE1 = fmaxf(top, bot) + 0.06f;
+    TU = (int)ceilf(st->period_px * 2);
+    TE = (int)ceilf((TE1 - TE0) * st->f * 2) + 2;
+    if ((long)TU * TE > 40000000L) return;
+    TAB = malloc(sizeof(V3) * TU * TE);
+#pragma omp parallel for schedule(dynamic, 4)
+    for (int j = 0; j < TE; j++) {
+        float e = TE0 + (TE1 - TE0) * j / (TE - 1);
+        for (int i = 0; i < TU; i++) {
+            float u = (float)i / TU;
+            // the frame direction with this elevation, toward the middle of the view
+            V3 d = v3(0, sinf(e), cosf(e));
+            TAB[j * TU + i] = sky_picture_raw(d, u);
         }
     }
-    return L;
+}
+V3 sky_picture(V3 d, float u) {
+    float e = asinf(clampf(d.y, -1, 1));
+    if (!TAB || e < TE0 || e > TE1) return sky_picture_raw(d, u);
+    float fu = (u - floorf(u)) * TU, fe = (e - TE0) / (TE1 - TE0) * (TE - 1);
+    int i0 = (int)floorf(fu), j0 = (int)floorf(fe);
+    float tu = fu - i0, te = fe - j0;
+    i0 %= TU; int i1 = (i0 + 1) % TU;
+    if (j0 >= TE - 1) { j0 = TE - 2; te = 1; }
+    V3 a = lerp3(TAB[j0 * TU + i0], TAB[j0 * TU + i1], tu), b = lerp3(TAB[(j0 + 1) * TU + i0], TAB[(j0 + 1) * TU + i1], tu);
+    return lerp3(a, b, te);
 }

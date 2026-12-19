@@ -24,7 +24,7 @@ void scene_init(void) {
     SC.water.ripple = 1;
     SC.fog.density = 0.0012f; SC.fog.height = 60; SC.fog.mist = 0; SC.fog.mist_h = 2;
     SC.fog.color = v3(1, 1, 1); SC.fog.anisotropy = 0.6f; SC.fog.shafts = 1;
-    SC.look.exposure = 0; SC.look.contrast = 1; SC.look.saturation = 1; SC.look.punch = 0.8f; SC.look.bloom = 0.04f;
+    SC.look.exposure = 0; SC.look.contrast = 1; SC.look.saturation = 1; SC.look.punch = 0.8f; SC.look.lamps = 1; SC.look.bloom = 0.04f;
     SC.look.lift = vs(0); SC.look.gain = vs(1);
     SC.look.spp = 64; SC.look.bounces = 3; SC.look.clamp_ind = 8;
     SC.sky.sun_size = 0.0093f; SC.sky.turbidity = 2.5f; SC.sky.sky_gain = 1; SC.sky.tint = vs(1);
@@ -59,7 +59,16 @@ static int hit_filter(void *user, int prim, float t, float u, float v, const flo
 void scene_finish(void) {
     MATS = SC.mat;
     int nt = SC.nt, ns = 0;
-    for (int i = 0; i < SC.nlight; i++) if (SC.light[i].visible) ns++;
+    // made lights at the scene's lamp strength (once)
+    static int lamps_done = 0;
+    if (!lamps_done) { for (int i = 0; i < SC.nlight; i++) SC.light[i].color = scl(SC.light[i].color, SC.look.lamps); lamps_done = 1; }
+    // a glowing ball smaller than a few pixels is not traced (it would be missed or come out as a ragged ring):
+    // post_glows draws it, round, after the render
+    for (int i = 0; i < SC.nlight; i++) {
+        Light *L = &SC.light[i];
+        if (L->visible && L->r * SC.st.f / fmaxf(L->p.z, 0.1f) < 2.5f) L->visible = 2;
+    }
+    for (int i = 0; i < SC.nlight; i++) if (SC.light[i].visible == 1) ns++;
     TV = malloc(sizeof(float) * 9 * (nt + 1));
     FL = malloc(nt + ns + 1);
     float *sph = malloc(sizeof(float) * 4 * (ns + 1));
@@ -87,7 +96,7 @@ void scene_finish(void) {
     int si = 0;
     for (int i = 0; i < SC.nlight; i++) {
         const Light *L = &SC.light[i];
-        if (!L->visible) continue;
+        if (L->visible != 1) continue;
         sph[si * 4] = L->p.x; sph[si * 4 + 1] = L->p.y; sph[si * 4 + 2] = ZE(L->p.z); sph[si * 4 + 3] = L->r;
         FL[nt + si] = 0;                // a glowing ball casts no shadow: its light comes from it
         ymin = fminf(ymin, L->p.y - L->r); ymax = fmaxf(ymax, L->p.y + L->r); zmax = fmaxf(zmax, L->p.z + L->r); zmin = fminf(zmin, L->p.z - L->r);
@@ -181,7 +190,7 @@ static void surface(const Hit *h, V3 o, V3 d, Surf *s) {
         s->in.nc = ns; s->in.ngc = ng;
     } else if (h->kind == 2) {
         int li = h->prim - SC.nt, k = -1;
-        for (int i = 0; i < SC.nlight; i++) if (SC.light[i].visible && ++k == li) { li = i; break; }
+        for (int i = 0; i < SC.nlight; i++) if (SC.light[i].visible == 1 && ++k == li) { li = i; break; }
         s->obj = -1 - li;                 // a light ball: -1 - its light
         s->mat = 0;
         s->pc = sub(s->pw, v3(h->copy * SC.st.k * (s->pw.z - SC.st.z0), 0, 0));
@@ -432,10 +441,15 @@ static void eval_material(Surf *s, Bsdf *b) {
     }
     if (s->kind == 3) { water_bsdf(b); return; }
     mat_eval(&SC.mat[s->mat], &s->in, b);
+    b->emit = scl(b->emit, SC.look.lamps);
 }
 
 // Radiance leaving surface s toward wo (frame c).  depth: bounces so far.  The first emitted light is counted when
 // first_emit (an eye ray or a mirror path); sphere-light balls met by bounce rays are not (their light came by NEE).
+// The clamp on light that arrives by bounces (a path that finds a tiny bright lamp by chance is a firefly): a
+// multiple of the picture's own mean brightness, measured before the render (render()).
+static float CLAMP = 1e30f;
+static inline V3 clampv(V3 v, float m) { float x = maxc(v); return x > m ? scl(v, m / x) : v; }
 static V3 radiance(Surf *s, V3 wo, float c, Rng *r, int maxb, int count_balls, V3 *alb_out, V3 *n_out) {
     V3 L = vs(0), T = vs(1);
     for (int depth = 0;; depth++) {
@@ -451,8 +465,10 @@ static V3 radiance(Surf *s, V3 wo, float c, Rng *r, int maxb, int count_balls, V
         if (gw < 0 && (thin || (b.transmit < 0.5f && gw < -0.15f))) { ngf = neg(ngf); nf = neg(nf); }
         if (b.transmit < 0.5f && dot(nf, wo) < 0.02f) nf = norm(mad(nf, ngf, 0.05f - dot(nf, wo)));
         if (depth == 0) { if (alb_out) *alb_out = b.albedo; if (n_out) *n_out = nf; }
-        if (s->kind == 2) { if (count_balls) L = add(L, mul(T, b.emit)); break; }
-        L = add(L, mul(T, b.emit));
+        if (s->kind == 2) { if (count_balls) L = add(L, depth > 0 ? clampv(mul(T, b.emit), CLAMP) : mul(T, b.emit)); break; }
+        // glowing surfaces (window panes, lantern paper, flames) are seen, and light their surroundings through the
+        // lamps placed with them; met by a bounce they would only make fireflies
+        if (depth == 0 || count_balls == 2) L = add(L, mul(T, b.emit));
         b.n = nf;
         BsdfX x = {b};
         bsdf_prep(&x, wo);
@@ -465,10 +481,9 @@ static V3 radiance(Surf *s, V3 wo, float c, Rng *r, int maxb, int count_balls, V
             V3 pf = to_frame_pt(c, po);
             V3 direct = add(sun_nee(&x, wo, po, pb, ngf, c, r), lights_nee(&x, wo, pf, po, pb, ngf, c, r));
             if (depth > 0) {
-                float m = maxc(direct);
-                if (m > SC.look.clamp_ind) direct = scl(direct, SC.look.clamp_ind / m);
-            }
-            L = add(L, mul(T, direct));
+                direct = clampv(direct, SC.look.clamp_ind);
+                L = add(L, clampv(mul(T, direct), CLAMP));
+            } else L = add(L, mul(T, direct));
         }
         if (depth >= maxb) break;
         V3 wi, w;
@@ -489,8 +504,8 @@ static V3 radiance(Surf *s, V3 wo, float c, Rng *r, int maxb, int count_balls, V
         LIMIT_BOUNCE = 1 << 30;
         if (!got) {
             V3 sky = sky_radiance(wi);
-            if (depth >= 0 && !spec) { float m = maxc(sky); if (m > SC.look.clamp_ind * 4) sky = scl(sky, SC.look.clamp_ind * 4 / m); }
-            L = add(L, mul(T, sky));
+            if (!spec) sky = clampv(sky, SC.look.clamp_ind * 4);
+            L = add(L, clampv(mul(T, sky), CLAMP * 4));
             break;
         }
         Surf ns;
@@ -640,6 +655,25 @@ static void eye_sample(float sx, float sy, Rng *r, Sample *out) {
 
 void render(Frame *fr, int spp, int verbose) {
     const int W = SC.st.W, H = SC.st.H;
+    sky_bake();
+    // the picture's mean brightness, from a sparse first look, sets the clamp on bounced light
+    {
+        CLAMP = 1e30f;
+        double ls = 0;
+        int cnt = 0;
+#pragma omp parallel for reduction(+ : ls, cnt) schedule(dynamic, 1)
+        for (int y = 4; y < H; y += 9)
+            for (int x = 4; x < W; x += 9) {
+                Rng r = rng_seed((uint64_t)y * 7919 + x, 99);
+                Sample sm;
+                eye_sample(x + 0.5f, y + 0.5f, &r, &sm);
+                float l = lum(sm.L);
+                if (l > 0 && l == l && l < 1e6f) { ls += log(l + 1e-6); cnt++; }
+            }
+        float avg = cnt ? (float)exp(ls / cnt) : 1;
+        CLAMP = SC.look.clamp_ind * 3 * avg;
+        if (verbose) say("note", "mean brightness %.3g: bounced light clamped at %.3g", avg, CLAMP);
+    }
     int done = 0;
     double t0 = omp_get_wtime();
 #pragma omp parallel for schedule(dynamic, 1)
@@ -683,4 +717,47 @@ void render(Frame *fr, int spp, int verbose) {
         }
     }
     if (verbose) fprintf(stderr, "\r  rendered in %.1f s                \n", omp_get_wtime() - t0);
+}
+
+// ------------------------------------------------------------------------------------------------------ glows
+// Point-like glowing balls (fireflies, far lamps): a soft round spot at every copy's place in the picture, as
+// bright in all as the ball's light, hidden where something nearer stands in front, dimmed by the haze.
+void post_glows(Frame *fr) {
+    const Stereo *st = &SC.st;
+    const int W = st->W, H = st->H;
+    for (int li = 0; li < SC.nlight; li++) {
+        const Light *L = &SC.light[li];
+        if (L->visible != 2) continue;
+        V3 p = L->p;
+        float z = p.z;
+        if (z - st->z0 < 0.05f) continue;
+        float rpx = L->r * st->f / z, sig = fmaxf(0.75f, rpx * 0.7f);
+        V3 Lb = scl(L->color, 1 / (PI * L->r * L->r));
+        V3 E = scl(Lb, PI * rpx * rpx / (2 * PI * sig * sig));      // the spot's peak
+        float sb = sep_at(z), per = period_m(z);
+        float Y = st->hrow - st->f * (p.y - st->cam_h) / z;
+        int nlo = (int)floorf((-0.5f * W / st->f * z - p.x) / per) - 1, nhi = (int)ceilf((0.5f * W / st->f * z - p.x) / per) + 1;
+        int R = (int)ceilf(sig * 3);
+        for (int n = nlo; n <= nhi; n++) {
+            float xn = p.x + n * per;
+            float X = W * 0.5f + st->f * xn / z;
+            int cx = (int)floorf(X), cy = (int)floorf(Y);
+            if (cx < -R || cx >= W + R || cy < -R || cy >= H + R) continue;
+            // hidden?  what the picture holds there is nearer
+            int qx = cx < 0 ? 0 : cx >= W ? W - 1 : cx, qy = cy < 0 ? 0 : cy >= H ? H - 1 : cy;
+            if (fr->sep[(size_t)qy * W + qx] < sb - 0.6f) continue;
+            float dist = sqrtf(xn * xn + sq(p.y - st->cam_h) + z * z);
+            float T = expf(-optical_depth(st->cam_h, p.y, dist));
+            for (int y = cy - R; y <= cy + R; y++) {
+                if (y < 0 || y >= H) continue;
+                for (int x = cx - R; x <= cx + R; x++) {
+                    if (x < 0 || x >= W) continue;
+                    size_t i = (size_t)y * W + x;
+                    if (fr->sep[i] < sb - 0.6f) continue;
+                    float g = expf(-(sq(x + 0.5f - X) + sq(y + 0.5f - Y)) / (2 * sig * sig)) * T;
+                    fr->rgb[i * 3] += E.x * g; fr->rgb[i * 3 + 1] += E.y * g; fr->rgb[i * 3 + 2] += E.z * g;
+                }
+            }
+        }
+    }
 }

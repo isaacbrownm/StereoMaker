@@ -2,7 +2,7 @@
 // rocks, lily pads, mushrooms, ivy, and the scatter that spreads them over one repeat of the ground.
 #include "assets.h"
 
-Terrain TERRAIN = {0.0f, 40, 0.05f, 1, 1};
+Terrain TERRAIN = {.hills = 0.0f, .scale = 40, .rough = 0.05f, .flat_near = 1, .seed = 1};
 
 // ------------------------------------------------------------------------------------------------------ helpers
 static void obj_place(V3 base, float rot) {
@@ -63,6 +63,7 @@ float terrain_h(float x, float z) {
         h += T->hills * fade * (0.5f + 0.5f * fbm3_px(v3(c * 2, z / T->scale, T->seed * 1.37f), 4, 2));
     }
     if (T->rough > 0) h += T->rough * fbm3_px(v3(c * 16, z * 1.7f, T->seed * 0.71f + 3), 3, 16);
+    if (T->terrace_h != 0) h += T->terrace_h * sstep(T->terrace_z - 0.25f, T->terrace_z + 0.35f, z);
     if (SC.water.on && z > SC.water.from - 3) {
         // the land slopes into the lake
         float s = sstep(SC.water.from - 3, SC.water.from + 1.5f, z);

@@ -195,6 +195,7 @@ typedef struct {
 typedef struct {
     float exposure;             // stops
     float punch;                // the tone curve's look: 0 neutral AgX, 1 punchy
+    float lamps;                // strength of every made light (lamps, windows, flames): lower at night, where the eye adapts
     float contrast, saturation, warmth, bloom, vignette;
     V3 lift, gain;
     int spp, bounces;
@@ -283,6 +284,7 @@ int import_model(const char *path, V3 base, float size, float rot_y, int mat_ove
 // ----------------------------------------------------------------------------------------------------- sky.c
 void sky_setup(void);
 V3 sky_radiance(V3 d);                  // full sky for a frame direction (no sun disc)
+void sky_bake(void);                    // the picture's sky, computed once for the frame (render calls it)
 V3 sky_picture(V3 d, float u);          // what a primary ray sees: sky + periodic decor (u: copy phase 0..1)
 V3 sun_transmit(float elev);
 
@@ -301,6 +303,7 @@ void scene_finish(void);                 // build the tracer
 void render(Frame *fr, int spp, int verbose);
 
 // ---------------------------------------------------------------------------------------------------- post.c
+void post_glows(Frame *fr);              // point-like glowing balls, drawn as round spots in every copy
 void post_twins(Frame *fr);              // average every point with its copies
 void post_denoise(Frame *fr, int spp);  // edge-aware smoothing of the light (texture kept)
 void post_finish(Frame *fr, unsigned char *out8);   // bloom, tone, grade -> sRGB 8 bit

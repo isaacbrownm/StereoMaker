@@ -542,7 +542,7 @@ void mat_eval(const Material *m, const ShadeIn *in, Bsdf *b) {
         uint32_t id = hash3i((int)floorf(u * 2), (int)floorf(v * 2), in->obj);
         float glow = 0.6f + 0.6f * h01(id);
         b->albedo = lerp3(m->color, scl(m->color2, 0.05f), pane);
-        b->emit = scl(m->color2, pane * glow * (lum(m->color2) > 0.2f ? 6 : 0));
+        b->emit = scl(m->color2, pane * glow * (lum(m->color2) > 0.2f ? 0.7f : 0));
         b->rough = mixf(0.6f, 0.05f, pane);
     }
 }
