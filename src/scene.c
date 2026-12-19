@@ -187,7 +187,7 @@ static void mood(const char *m) {
         S->sun_dir = sun_from(172, 3); S->turbidity = 4; S->glow = 0.6f; S->clouds = 0.8f; S->cloud_cover = 0.3f;
         F->density = 0.003f; F->color = v3(1, 0.85f, 0.7f); K->warmth = 0.45f; K->bloom = 0.07f; K->saturation = 1.08f;
     } else if (!strcasecmp(m, "dusk")) {
-        S->atmo_sun = sun_from(185, -3.5f); S->atmo_gain = 3; S->sun_dir = sun_from(200, 30);
+        S->atmo_sun = sun_from(185, -3.5f); S->atmo_gain = 1.5f; S->sun_dir = sun_from(30, 28);
         S->sun_rad = v3(0.25f, 0.22f, 0.45f); S->stars = 0.5f; S->clouds = 0.8f; S->cloud_cover = 0.4f; S->glow = 0.3f;
         F->density = 0.002f; F->color = v3(0.85f, 0.8f, 1.0f); K->bloom = 0.08f; K->saturation = 1.05f; K->lamps = 0.3f;
         S->night = 1;
@@ -201,10 +201,13 @@ static void mood(const char *m) {
         S->sun_dir = sun_from(150, 20); S->turbidity = 6; F->density = 0.02f; F->height = 15; F->mist = 0.04f; F->mist_h = 1.5f;
         S->clouds = 0.9f; S->cloud_cover = 0.7f; K->punch = 0.5f; K->saturation = 0.9f;
     } else if (!strcasecmp(m, "storybook")) {
-        S->atmo_sun = sun_from(180, -2); S->atmo_gain = 2.5f; S->sun_dir = sun_from(210, 25);
-        S->sun_rad = v3(0.35f, 0.3f, 0.5f); S->clouds = 1; S->cloud_cover = 0.5f; S->cloud_height = 0.25f;
-        S->stars = 0.7f; S->glow = 0.5f; S->night = 1; S->tint = v3(0.95f, 0.85f, 1.15f);
-        F->density = 0.0025f; F->color = v3(0.9f, 0.8f, 1.0f); K->bloom = 0.1f; K->saturation = 1.06f; K->lamps = 0.35f;
+        // the blue hour of a storybook: a deep sky full of stars, a last glow low over the land, moonlight from behind
+        S->atmo_sun = sun_from(180, -5.5f); S->atmo_gain = 0.55f; S->sun_dir = sun_from(25, 32);
+        S->sun_rad = v3(0.1f, 0.11f, 0.2f); S->clouds = 0.6f; S->cloud_cover = 0.3f; S->cloud_height = 0.3f;
+        S->stars = 1; S->milky = 0.8f; S->moon = 1; S->moon_u = 0.5f; S->moon_e = 0; S->moon_size = 0.013f;
+        S->glow = 0.4f; S->night = 1; S->tint = v3(0.8f, 0.88f, 1.3f);
+        F->density = 0.0015f; F->color = v3(0.8f, 0.85f, 1.0f); K->bloom = 0.1f; K->saturation = 1.15f; K->lamps = 0.2f;
+        K->exposure = -1.0f; K->punch = 0.9f;
     } else say("error", "line %d: no look \"%s\" (day, golden, sunset, dusk, night, mist, storybook); golden used", LINE_NO, m);
 }
 
@@ -277,15 +280,24 @@ static int seed_of(Line *L) { return geti(L, "seed", 0) ? geti(L, "seed", 0) * 7
 static int LIGHTS_BEFORE;
 static float c_span(int v0, int v1) {
     float lo = 1e30f, hi = -1e30f;
-    for (int i = v0; i < v1; i++) { float c = copy_coord(SC.vert[i].p); lo = fminf(lo, c); hi = fmaxf(hi, c); }
-    return hi - lo;
+    // only what the picture shows counts (a tall tree's crown above the frame may be as wide as it likes)
+    const Stereo *st = &SC.st;
+    float up = st->hrow / st->f * 1.02f, dn = (st->H - st->hrow) / st->f * 1.02f;
+    for (int i = v0; i < v1; i++) {
+        V3 p = SC.vert[i].p;
+        float z = fmaxf(p.z, 0.1f);
+        if (p.y > st->cam_h + z * up || p.y < st->cam_h - z * dn) continue;
+        float c = copy_coord(p);
+        lo = fminf(lo, c); hi = fmaxf(hi, c);
+    }
+    return hi > lo ? hi - lo : 0;
 }
 static void fit_thing(Line *L, int v0, int o0, V3 base) {
     int v1 = SC.nv;
     if (v1 <= v0) return;
     float span = c_span(v0, v1);
     // foliage may reach into its copies' (a canopy that joins its neighbours fuses as one band); solid things not
-    float fit = !strcmp(L->word, "tree") || !strcmp(L->word, "bush") ? 1.5f : FIT;
+    float fit = !strcmp(L->word, "tree") || !strcmp(L->word, "bush") ? 1.1f : FIT;
     if (span <= fit) return;
     const char *f = get(L, "fit");
     if (f && !strcasecmp(f, "keep")) {
@@ -440,7 +452,7 @@ static void scatter_line(Line *L) {
     } else if (!strcmp(w, "ferns")) { float s = getf(L, "size", 0.6f); dens = getf(L, "density", 1) * 0.6f; lo = s * 0.7f; hi = s * 1.2f; fn = cb_fern; }
     else if (!strcmp(w, "rocks") || !strcmp(w, "stones")) { float s = getf(L, "size", 0.5f); dens = getf(L, "density", 1) * 0.1f; lo = s * 0.4f; hi = s * 1.3f; fn = cb_rock; su.mat = getmat(L, "rock"); }
     else if (!strcmp(w, "bushes")) { float s = getf(L, "size", 1); dens = getf(L, "density", 1) * 0.05f; lo = s * 0.7f; hi = s * 1.3f; fn = cb_bush; su.mat = get(L, "material") ? getmat(L, "leaves") : -1; }
-    else if (!strcmp(w, "reeds")) { float s = getf(L, "height", 1.2f); dens = getf(L, "density", 1) * 0.8f; lo = s * 0.7f; hi = s * 1.2f; fn = cb_reeds; }
+    else if (!strcmp(w, "reeds")) { float s = getf(L, "height", 1.2f); dens = getf(L, "density", 1) * 0.8f; lo = s * 0.7f; hi = s * 1.2f; fn = cb_reeds; water = -1; }
     else if (!strcmp(w, "mushrooms")) { float s = getf(L, "size", 0.08f); dens = getf(L, "density", 1) * 0.5f; lo = s * 0.6f; hi = s * 1.4f; fn = cb_mush; }
     else if (!strcmp(w, "lilies")) { float s = getf(L, "size", 0.35f); dens = getf(L, "density", 1) * 1.2f; lo = s * 0.7f; hi = s * 1.3f; fn = cb_lily; water = 1; su.mat = getmat(L, "lily pad"); }
     else if (!strcmp(w, "forest") || !strcmp(w, "trees")) {

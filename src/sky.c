@@ -217,7 +217,7 @@ static V3 cloud_march(V3 d, float u, V3 bg) {
     // phase: forward lobe (silver lining) + broad back scatter
     float ph = 0.6f * (1 - 0.64f) / powf(1 + 0.64f - 1.6f * mu, 1.5f) + 0.4f * (1 - 0.04f) / powf(1.04f + 0.4f * mu, 1.5f);
     ph /= 4 * PI;
-    V3 sunc = S->sun_rad;
+    V3 sunc = scl(S->sun_rad, S->night ? 0.3f : 1);   // moonlit clouds stay quiet beside the stars
     V3 skyup = add(S->ambient, scl(S->ambient, 0.3f));          // light from the sky above
     V3 skydn = scl(S->ground_col, 1.2f);                         // and from the land below
     // the low sun's glow on the undersides

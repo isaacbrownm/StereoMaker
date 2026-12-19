@@ -66,7 +66,7 @@ float terrain_h(float x, float z) {
     if (T->terrace_h != 0) h += T->terrace_h * sstep(T->terrace_z - 0.25f, T->terrace_z + 0.35f, z);
     if (SC.water.on && z > SC.water.from - 3) {
         // the land slopes into the lake
-        float s = sstep(SC.water.from - 3, SC.water.from + 1.5f, z);
+        float s = sstep(SC.water.from - 5, SC.water.from + 2.5f, z);
         if (SC.water.to > SC.water.from) s *= 1 - sstep(SC.water.to - 2, SC.water.to + 0.12f * (SC.water.to - SC.water.from), z);
         h = mixf(h, SC.water.level - 0.6f, s);
     }
@@ -363,7 +363,7 @@ static V3 spindle_disp(V3 u, void *user) {
     return v3(u.x * r, y * s->h, u.z * r);
 }
 static void cypress(TreeCtx *t) {
-    float H = t->H, W = H * 0.13f;
+    float H = t->H, W = H * 0.08f;   // an Italian cypress: about a sixth as wide as it is tall
     float r0 = t->S->trunk_r * H;
     V3 pts[2] = {mad(t->base, v3(0, -1, 0), 0.2f), mad(t->base, v3(0, 1, 0), H * 0.3f)};
     float rad[2] = {r0 * 1.3f, r0};
@@ -615,21 +615,24 @@ void asset_fern(V3 base, float size, int seed, int mat) {
 
 void asset_reeds(V3 base, float height, int seed) {
     Rng r = rng_seed(seed, 606);
-    int n = 6 + (int)(rng_f(&r) * 8);
+    // stems rising from the lake bed stand as tall above the water as those on the bank
+    if (SC.water.on && base.y < SC.water.level) height += SC.water.level - base.y;
+    int n = 14 + (int)(rng_f(&r) * 14);
+    int gm = mat_find("grass"), dm = mat_find("dry grass");
     for (int i = 0; i < n; i++) {
-        V3 root = add(base, v3((rng_f(&r) - 0.5f) * 0.3f, 0, (rng_f(&r) - 0.5f) * 0.3f));
-        mb_material(mat_find("dry grass"));
-        blade(&r, root, height * (0.7f + 0.5f * rng_f(&r)), 0.02f, 0.1f + 0.25f * rng_f(&r), rng_f(&r) * TAU);
-        if (rng_f(&r) < 0.4f) {      // a bulrush head
-            float h = height * (0.8f + 0.3f * rng_f(&r));
-            V3 top = add(root, v3(0, h, 0));
+        V3 root = add(base, v3((rng_f(&r) - 0.5f) * 0.45f, 0, (rng_f(&r) - 0.5f) * 0.45f));
+        mb_material(rng_f(&r) < 0.65f ? gm : dm);
+        blade(&r, root, height * (0.75f + 0.45f * rng_f(&r)), 0.012f + 0.008f * rng_f(&r), 0.05f + 0.2f * rng_f(&r), rng_f(&r) * TAU);
+        if (rng_f(&r) < 0.18f) {     // a bulrush: a thin stalk and a slim dark head near its top
+            float h = height * (0.9f + 0.25f * rng_f(&r));
+            V3 top = add(root, v3((rng_f(&r) - 0.5f) * 0.06f, h, (rng_f(&r) - 0.5f) * 0.06f));
             V3 pts[2] = {root, top};
-            float rad[2] = {0.005f, 0.003f};
-            mb_material(mat_find("grass"));
+            float rad[2] = {0.004f, 0.0025f};
+            mb_material(gm);
             mb_tube(pts, rad, 2, 4, 1);
-            int wd = mat_find("wood");
-            mb_material(wd);
-            mb_cylinder(add(top, v3(0, -0.22f, 0)), add(top, v3(0, -0.04f, 0)), 0.02f, 0.02f, 6, 3);
+            mb_material(mat_find("bark"));
+            V3 h0 = lerp3(root, top, 0.8f), h1 = lerp3(root, top, 0.93f);
+            mb_cylinder(h0, h1, 0.011f, 0.011f, 8, 3);
         }
     }
 }
@@ -742,9 +745,10 @@ int scatter(float z1, float z2, float per_m2, float lo, float hi, int seed, int 
         float x = c * k * (z - z0);
         float th = terrain_h(x, z);
         int water = SC.water.on && z > SC.water.from + 0.5f && th < SC.water.level - 0.15f;
-        if (on_water != water) continue;
-        float y = water ? SC.water.level : th;
-        if (!water && SC.water.on && y < SC.water.level + 0.02f) continue;
+        if (on_water >= 0 && on_water != water) continue;        // -1: on land or in the shallows alike (reeds)
+        if (on_water < 0 && water && th < SC.water.level - 0.8f) continue;
+        float y = water && on_water >= 0 ? SC.water.level : th;
+        if (on_water >= 0 && !water && SC.water.on && y < SC.water.level + 0.02f) continue;
         fn(v3(x, y, z), mixf(lo, hi, rng_f(&r)), rng_f(&r) * TAU, (int)rng_u(&r), user);
         placed++;
     }

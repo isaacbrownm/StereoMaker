@@ -67,8 +67,12 @@ void mb_end_object(void) {
     CUR = xf_identity();
 }
 
+// the triangle count when each vertex was made: no earlier triangle can use it (smooth normals start there)
+static int *VTRI, VTCAP;
 int mb_vert(V3 p, V3 n, float u, float v) {
     if (SC.nv == SC.cv) { SC.cv = SC.cv ? SC.cv * 2 : 1 << 16; SC.vert = realloc(SC.vert, sizeof(Vert) * SC.cv); }
+    if (SC.nv >= VTCAP) { VTCAP = SC.cv > VTCAP * 2 ? SC.cv : VTCAP * 2 + 1024; VTRI = realloc(VTRI, sizeof(int) * VTCAP); }
+    VTRI[SC.nv] = SC.nt;
     Vert *w = &SC.vert[SC.nv];
     w->p = xf_p(&CUR, p);
     w->n = xf_n(&CUR, n);
@@ -104,7 +108,8 @@ void mb_quad(int a, int b, int c, int d) { mb_tri(a, b, c); mb_tri(a, c, d); }
 
 void mb_smooth_normals(int v0) {
     for (int i = v0; i < SC.nv; i++) SC.vert[i].n = vs(0);
-    for (int t = 0; t < SC.nt; t++) {
+    if (v0 >= SC.nv) return;
+    for (int t = VTRI[v0]; t < SC.nt; t++) {
         int *q = SC.tri + t * 3;
         if (q[0] < v0 && q[1] < v0 && q[2] < v0) continue;
         V3 n = cross(sub(SC.vert[q[1]].p, SC.vert[q[0]].p), sub(SC.vert[q[2]].p, SC.vert[q[0]].p));
