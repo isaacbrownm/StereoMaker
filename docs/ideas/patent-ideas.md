@@ -117,3 +117,52 @@ faint.
 no setting). Alternatively, raise the albedo share of the detail.
 
 **Measure.** Textured share, fusion, rivals, and the look side by side.
+
+## Phase 4: what the prototypes showed
+
+Every A/B used the same five scenes at --good, with the self-check's exact counts (a measurement-only patch, applied to
+both builds). Before any judging, a **null change** set the floor: the same detail spectrum with other noise offsets.
+It moved the five-scene mean fusion by +0.12 (960x540) and +0.14 (1280x720), any one scene by at most 0.35 points, and
+any one thing by up to about 4 points. Perceived depth is the roundness.md budget (Lambda_p) over the picture's band
+of separations.
+
+### 1. Echo-free separation band: not kept (a trade-off for you to decide)
+Raising the near end does remove echoes (fusion up, rivals down, in every scene). But in every pair tried, perceived
+depth fell in at least one scene. The reason: in a scene whose depth is not squeezed, a higher near end compresses
+everything, and the far end cannot win it back.
+
+| NEAR / FAR (main: 0.40 / 0.93) | fusion, mean | rivals, mean | perceived depth, worst scene |
+|---|---:|---:|---|
+| 0.45 / 0.95 | +1.70 | -0.50 | plain -7% |
+| 0.45 / 0.96 | +2.21 | -0.75 | plain -7% (example equal; lake, crowd, night +2 to +8%) |
+| 0.48 / 0.96 | +3.51 | -2.02 | plain -11% |
+| 0.48 / 0.97 | +3.58 | -2.29 | plain -11% |
+| 0.50 / 0.93 | +5.40 | -4.22 | -16% to -18% |
+| 0.50 / 0.97 | +4.88 | -4.55 | plain -13% |
+
+If you value easy fusion over the last tenth of depth, 0.45 / 0.96 is the mildest step, and 0.48 / 0.96 follows the
+classic SIRDS rule (the nearest at least half the farthest). Both are one-line changes in compose.h. No branch was
+kept: it was prototyped in scratch copies only.
+
+### 2. Broad-band surface detail: kept, pull request #1 (proto/broadband-detail)
+I swept the octave weights (coarser octaves added at 1.0, 1.4 or 2.0, a fourth octave, a stronger fine octave):
+- **Coarser octaves alone:** raised fusion (+0.6 to +1.2) but also rivals (+0.1 to +0.5), so not kept.
+- **Three octaves of equal weight:** the only clean one.
+  - 960x540: fusion +0.93, rivals -0.34.
+  - 1280x720: fusion +0.74, rivals -0.24.
+  - Fusion rose in 9 of the 10 renders. The one fall (the example at 960, -0.53) does not recur at 1280.
+  - Depth and separations are unchanged.
+  - The look: slightly stronger grain (marble and ceramic look a little hammered).
+
+Pictures: `docs/ideas/ab/broadband-detail-ab.jpg` and `docs/ideas/ab/broadband-detail-zoom.jpg`.
+
+### 3. Shape-revealing light on the detail: not kept
+- **Probe G (detail relief tilt 0.5 -> 0.8):**
+  - 960x540: fusion +1.13, rivals -0.24.
+  - 1280x720: fusion +0.99, rivals -0.15.
+  - What got worse: the crowd's marble sphere fell 8 points at 1280 and 3 at 960, about twice the per-thing noise. The example's rivals rose +0.42.
+  - On top of pull request #1 it added +0.72, and made the example worse again (-0.81, rivals +0.56).
+- **Probe H (detail albedo share 0.35 -> 0.6):** within noise except the night scene (+1.08), so too small to keep.
+- **Fidelity:** neither probe is the patent's real idea, which is to exaggerate the light direction (more oblique than
+  physical) so relief shows in frontal light. That needs the key light's direction in `surface_detail` and was not
+  built.
