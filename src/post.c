@@ -11,7 +11,7 @@
 // is the canonical point b the same as a (to within the size of a pixel at its depth)?
 static inline int same_point(const float *a, const float *b, int ida, int idb) {
     if (ida != idb) return 0;
-    if (ida == -1) {                       // sky: phase and elevation
+    if (ida == ID_SKY) {                   // sky: phase and elevation
         float du = a[0] - b[0];
         du -= roundf(du);
         return fabsf(du) * SC.st.period_px < 1.5f && fabsf(a[1] - b[1]) * SC.st.f < 1.5f;
@@ -103,7 +103,7 @@ static void blur(const float *in, float *out, float *tmp, int W, int H, int r) {
 }
 
 // ----------------------------------------------------------------------------------------------------- AgX tone
-static V3 agx(V3 c) {
+static V3 agx(V3 c, float punch) {
     // inset (to a working space that bends toward white gracefully)
     V3 v = v3(0.842479062f * c.x + 0.0784336f * c.y + 0.0792237451f * c.z,
               0.0423282423f * c.x + 0.878468636f * c.y + 0.0791661275f * c.z,
@@ -116,6 +116,13 @@ static V3 agx(V3 c) {
         e[i] = 15.5f * x4 * x2 - 40.14f * x4 * x + 31.96f * x4 - 6.868f * x2 * x + 0.4298f * x2 + 0.1191f * x - 0.00232f;
     }
     v = v3(e[0], e[1], e[2]);
+    // the look, in the curve's own space (Blender's "Punchy" at punch 1): deeper shadows, richer colour
+    if (punch != 0) {
+        float pw = 1 + 0.35f * punch, st = 1 + 0.4f * punch;
+        v = v3(powf(fmaxf(v.x, 0), pw), powf(fmaxf(v.y, 0), pw), powf(fmaxf(v.z, 0), pw));
+        float l = 0.2126f * v.x + 0.7152f * v.y + 0.0722f * v.z;
+        v = v3(l + st * (v.x - l), l + st * (v.y - l), l + st * (v.z - l));
+    }
     // outset
     V3 o = v3(1.19687901f * v.x - 0.0980208811f * v.y - 0.099029744f * v.z,
               -0.0528968518f * v.x + 1.15190313f * v.y - 0.0989611768f * v.z,
@@ -163,7 +170,7 @@ void post_finish(Frame *fr, unsigned char *out8) {
                 float l = lum(c);
                 if (l > 1e-6f) { float l2 = 0.18f * powf(l / 0.18f, lk->contrast); c = scl(c, l2 / l); }
             }
-            V3 t = agx(c);
+            V3 t = agx(c, lk->punch);
             // saturation after the curve
             float l = lum(t);
             t = vclamp0(lerp3(vs(l), t, lk->saturation));
@@ -188,4 +195,70 @@ void depth_png(const char *path, const Frame *fr) {
     }
     png_write(path, W, H, 1, px);
     free(px);
+}
+
+// ----------------------------------------------------------------------------------------------------- denoise
+// An edge-aware a-trous filter (the "SVGF" family without the time): the light is divided by the albedo so that
+// texture stays sharp, then smoothed over 5x5 taps at growing strides, each tap weighted by how alike the two
+// points are - normal, depth (separation), object, and the light itself.  The sky is left alone (stars stay sharp).
+void post_denoise(Frame *fr, int spp) {
+    const int W = SC.st.W, H = SC.st.H;
+    size_t n = (size_t)W * H;
+    int passes = spp >= 64 ? 1 : spp >= 16 ? 2 : 3;
+    float *a = malloc(sizeof(float) * n * 3), *b = malloc(sizeof(float) * n * 3);
+    float *alb = fr->alb;
+    for (size_t i = 0; i < n; i++)
+        for (int c = 0; c < 3; c++) a[i * 3 + c] = fr->rgb[i * 3 + c] / fmaxf(alb[i * 3 + c], 0.02f);
+    // the light's noise level, from its spread between neighbours (a robust global estimate)
+    static const float K[3] = {3.f / 8, 1.f / 4, 1.f / 16};
+    for (int p = 0; p < passes; p++) {
+        int step = 1 << p;
+        float sl = 0.35f + 0.15f * p;          // light edge-stop in log units (looser at wide strides)
+#pragma omp parallel for schedule(dynamic, 8)
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                size_t i = (size_t)y * W + x;
+                int id = fr->id[i];
+                if (id == ID_SKY || id == ID_WATER) { for (int c = 0; c < 3; c++) b[i * 3 + c] = a[i * 3 + c]; continue; }
+                V3 n0 = v3(fr->nrm[i * 3], fr->nrm[i * 3 + 1], fr->nrm[i * 3 + 2]);
+                float s0 = fr->sep[i];
+                float l0 = logf(lum(v3(a[i * 3], a[i * 3 + 1], a[i * 3 + 2])) + 1e-3f);
+                V3 acc = vs(0);
+                float wsum = 0;
+                for (int dy = -2; dy <= 2; dy++) {
+                    int yy = y + dy * step;
+                    if (yy < 0 || yy >= H) continue;
+                    for (int dx = -2; dx <= 2; dx++) {
+                        int xx = x + dx * step;
+                        if (xx < 0 || xx >= W) continue;
+                        size_t j = (size_t)yy * W + xx;
+                        float w = K[abs(dx)] * K[abs(dy)];
+                        if (j != i) {
+                            if (fr->id[j] != id) continue;
+                            V3 n1 = v3(fr->nrm[j * 3], fr->nrm[j * 3 + 1], fr->nrm[j * 3 + 2]);
+                            float nd = fmaxf(dot(n0, n1), 0);
+                            w *= powf(nd, 32);
+                            float ds = fabsf(fr->sep[j] - s0);
+                            w *= expf(-ds / (0.35f * step));
+                            V3 cj = v3(a[j * 3], a[j * 3 + 1], a[j * 3 + 2]);
+                            float dl = fabsf(logf(lum(cj) + 1e-3f) - l0);
+                            w *= expf(-dl / sl);
+                            V3 da = sub(v3(alb[j * 3], alb[j * 3 + 1], alb[j * 3 + 2]), v3(alb[i * 3], alb[i * 3 + 1], alb[i * 3 + 2]));
+                            w *= expf(-dot(da, da) * 40);
+                            if (w < 1e-5f) continue;
+                        }
+                        acc = mad(acc, v3(a[j * 3], a[j * 3 + 1], a[j * 3 + 2]), w);
+                        wsum += w;
+                    }
+                }
+                acc = scl(acc, 1 / fmaxf(wsum, 1e-8f));
+                b[i * 3] = acc.x; b[i * 3 + 1] = acc.y; b[i * 3 + 2] = acc.z;
+            }
+        float *t = a; a = b; b = t;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (fr->id[i] == ID_SKY || fr->id[i] == ID_WATER) continue;
+        for (int c = 0; c < 3; c++) fr->rgb[i * 3 + c] = a[i * 3 + c] * fmaxf(alb[i * 3 + c], 0.02f);
+    }
+    free(a); free(b);
 }

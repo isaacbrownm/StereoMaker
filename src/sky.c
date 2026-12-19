@@ -105,7 +105,7 @@ void sky_setup(void) {
             LUT[i][a] = L;
         }
     SUN_T = sun_transmit(se);
-    if (maxc(S->sun_rad) <= 0) S->sun_rad = scl(SUN_T, ESUN * 0.25f * sstep(-0.04f, 0.02f, se));
+    if (maxc(S->sun_rad) <= 0) S->sun_rad = scl(SUN_T, ESUN * sstep(-0.04f, 0.02f, se));
     // the sky's irradiance (for fog and as a check)
     V3 E = vs(0);
     int n = 0;

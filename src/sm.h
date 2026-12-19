@@ -152,7 +152,7 @@ typedef struct {
 } Stereo;
 
 typedef struct {
-    float level, from;          // height of the water and the depth where it begins
+    float level, from, to;      // height of the water, the depth where it begins and where the far shore rises (0: none)
     V3 deep, shallow;           // water colours
     float ripple;               // ripple strength
     int on;
@@ -191,6 +191,7 @@ typedef struct {
 
 typedef struct {
     float exposure;             // stops
+    float punch;                // the tone curve's look: 0 neutral AgX, 1 punchy
     float contrast, saturation, warmth, bloom, vignette;
     V3 lift, gain;
     int spp, bounces;
@@ -282,13 +283,14 @@ typedef struct {
     float *nrm;     // normal W*H*3
     int *id;        // object id (-1 sky)
 } Frame;
+enum { ID_SKY = -2000000000, ID_WATER = -1999999999 };   // Frame.id of sky and water pixels
 void scene_init(void);
 void scene_finish(void);                 // build the tracer
 void render(Frame *fr, int spp, int verbose);
 
 // ---------------------------------------------------------------------------------------------------- post.c
 void post_twins(Frame *fr);              // average every point with its copies
-void post_denoise(Frame *fr);
+void post_denoise(Frame *fr, int spp);  // edge-aware smoothing of the light (texture kept)
 void post_finish(Frame *fr, unsigned char *out8);   // bloom, tone, grade -> sRGB 8 bit
 int png_write(const char *path, int w, int h, int chans, const unsigned char *px);
 unsigned char *png_read(const char *path, int *w, int *h);   // RGBA8

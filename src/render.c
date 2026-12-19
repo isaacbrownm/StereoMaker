@@ -24,7 +24,7 @@ void scene_init(void) {
     SC.water.ripple = 1;
     SC.fog.density = 0.0012f; SC.fog.height = 60; SC.fog.mist = 0; SC.fog.mist_h = 2;
     SC.fog.color = v3(1, 1, 1); SC.fog.anisotropy = 0.6f; SC.fog.shafts = 1;
-    SC.look.exposure = 0; SC.look.contrast = 1; SC.look.saturation = 1; SC.look.bloom = 0.04f;
+    SC.look.exposure = 0; SC.look.contrast = 1; SC.look.saturation = 1; SC.look.punch = 0.8f; SC.look.bloom = 0.04f;
     SC.look.lift = vs(0); SC.look.gain = vs(1);
     SC.look.spp = 64; SC.look.bounces = 3; SC.look.clamp_ind = 8;
     SC.sky.sun_size = 0.0093f; SC.sky.turbidity = 2.5f; SC.sky.sky_gain = 1; SC.sky.tint = vs(1);
@@ -560,7 +560,7 @@ static void eye_sample(float sx, float sy, Rng *r, Sample *out) {
     const Stereo *st = &SC.st;
     V3 eye = v3(0, st->cam_h, 0);
     V3 d = norm(v3(sx - st->W * 0.5f, st->hrow - sy, st->f));
-    out->id = -1;
+    out->id = ID_SKY;
     out->alb = vs(0.5f);
     out->n = v3(0, 0, -1);
     Hit h;
@@ -624,10 +624,11 @@ static void eye_sample(float sx, float sy, Rng *r, Sample *out) {
         L = add(scl(refl, F), scl(body, 1 - F));
         out->alb = add(scl(refl, F), body);
         out->n = v3(0, 1, 0);
-        out->id = -2;
+        out->id = ID_WATER;
     } else {
-        L = radiance(&s, neg(vd), c, r, maxb, 1, &out->alb, &out->n);
         out->id = s.obj;
+        Surf first = s;                  // radiance() walks the path through its argument
+        L = radiance(&first, neg(vd), c, r, maxb, 1, &out->alb, &out->n);
     }
     V3 Ls = vs(0);
     float T = fog_segment(vd, dist, c, 1, r, &Ls);
@@ -647,7 +648,7 @@ void render(Frame *fr, int spp, int verbose) {
             V3 acc = vs(0), alb = vs(0), nrm = vs(0);
             float sep = 0;
             V3 can = vs(0);
-            int id = -1;
+            int id = ID_SKY;
             for (int s = 0; s < spp; s++) {
                 Rng r = rng_seed(i * 9781u + SC.seed, s);
                 // stratified jitter (a rotated rank-1 lattice) in the pixel
