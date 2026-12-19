@@ -365,8 +365,9 @@ static void read_line(Line *L, const char *w) {
     float v;
     if (!strcmp(w, "picture")) {
         const char *a = plain(L, 0), *b = plain(L, 1);
-        SC.w = (int)num(L, "width", a && read_num(a, &v) ? v : SC.w, 64, 16384);
-        SC.h = (int)num(L, "height", b && read_num(b, &v) ? v : SC.h, 64, 16384);
+        int k8 = a && !strcasecmp(a, "8k");        // picture 8k: 7680 x 4320
+        SC.w = (int)num(L, "width", k8 ? 7680 : a && read_num(a, &v) ? v : SC.w, 64, 16384);
+        SC.h = (int)num(L, "height", k8 && !b ? 4320 : b && read_num(b, &v) ? v : SC.h, 64, 16384);
     } else if (!strcmp(w, "camera")) {
         SC.eye_h = num(L, "height", SC.eye_h, 0.01f, 1e4f);
         SC.fov_set |= arg(L, "fov") != 0;
@@ -494,8 +495,9 @@ static int scene_parse(char *text) {
 
 // ------------------------------------------------------------------------------------------------------------------
 // API: render the scene file `path` into the PNG `out`, with its depth beside it (name_depth.png) and the report
-// (name_report.txt).  w, h > 0: a size other than the scene's; quality >= 0: draft (0), good (1) or best (2) instead
-// of the scene's.  Prints the report; returns the number of things it reports as wrong (0: none).
+// (name_report.txt).  w, h > 0: a size other than the scene's (w > 0 alone: that width, at the scene's shape);
+// quality >= 0: draft (0), good (1) or best (2) instead of the scene's.  Prints the report; returns the number of
+// things it reports as wrong (0: none).
 int st_scene_render(const char *path, const char *out, int w, int h, int quality) {
     scene_reset();
     long n;
@@ -517,8 +519,18 @@ int st_scene_render(const char *path, const char *out, int w, int h, int quality
     if (SC.ground && SC.water && SC.shore <= 0)
         say("warning", "the ground %s the water: give water shore= (how far the ground reaches), or say ground none",
             SC.water_y <= 0 ? "hides" : "is under");
+    if (w > 0 && h <= 0) h = (int)lroundf((float)SC.h * w / SC.w);   // a width alone keeps the scene's shape
     if (w > 0) SC.w = w;
     if (h > 0) SC.h = h;
+    int big = SC.w > SC.h ? SC.w : SC.h;
+    if (big > 16384) {                              // the largest picture the engine makes, as for `picture`
+        int w0 = SC.w, h0 = SC.h;
+        SC.w = (int)((double)SC.w * 16384 / big);
+        SC.h = (int)((double)SC.h * 16384 / big);
+        say("fixed", "%d x %d is larger than 16384 pixels on a side: made %d x %d", w0, h0, SC.w, SC.h);
+    }
+    if (SC.w < 64) SC.w = 64;
+    if (SC.h < 64) SC.h = 64;
     if (quality >= 0 && quality <= Q_BEST) SC.quality = quality;
     int prims = scene_build();
     fprintf(stderr, "%s: %d x %d, %d things, %d primitives, %s quality\n", path, SC.w, SC.h, SC.nth, prims,

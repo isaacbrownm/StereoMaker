@@ -8,6 +8,7 @@ it found.
 gcc -O2 -march=native -fopenmp src/main.c src/stracer.c -o stracer -lz -lm
 ./stracer lake.txt                     # -> lake.png, lake_depth.png, lake_report.txt
 ./stracer lake.txt out.png 960 540     # another name and size
+./stracer lake.txt --8k --best         # 8K: 7680 wide at the scene's shape (7680 x 4320 for 16:9)
 ./stracer lake.txt --draft             # a quick look (also --good, --best)
 ```
 
@@ -62,7 +63,7 @@ and sky need no arranging; they run across the whole picture.
 
 | Line | Keys (default) | What it does |
 |---|---|---|
-| `picture W H` | `width=` `height=` (1920 1080) | The size in pixels, 64 to 16384. |
+| `picture W H` | `width=` `height=` (1920 1080) | The size in pixels, 64 to 16384. `picture 8k` is 7680 x 4320. |
 | `quality draft` | `draft`, `good`, `best` (good) | Draft is quick; best is clean enough to print. |
 | `camera` | `height=` (1.6 m), `fov=` (33°, 10..90), `horizon=` (0.4: the share of the picture above it) | Where the eyes are. Leave `fov` unset and the fit may widen it (see below). |
 | `mood day` | `day`, `golden`, `sunset`, `dusk`, `night`, `mist` (golden) | The light, sky and air together. |
