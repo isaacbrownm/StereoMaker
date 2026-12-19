@@ -87,8 +87,16 @@ static V3 lut(float e, float az) {
     return lerp3(r0, r1, ti);
 }
 
+// NIGHT_U: at night every light of the sky (the moonlit atmosphere, stars, the moon's disc, the clouds) is drawn
+// in proportion to the moonlight, so that a night scene is a day scene's light scaled down, and the picture's
+// exposure sets how dark it reads.
+static float NIGHT_U = 1;
 void sky_setup(void) {
     Sky *S = &SC.sky;
+    NIGHT_U = S->night && maxc(S->sun_rad) > 0 ? lum(S->sun_rad) / (ESUN * 0.8f) : 1;
+    if (S->night && S->atmo_gain <= 0) { S->atmo_sun = S->sun_dir; S->atmo_gain = 0.45f * NIGHT_U; }   // the eye sees a moonlit sky darker than a day's
+    // the moon: by default two thirds of the way up the sky the picture shows
+    if (S->moon > 0 && S->moon_e <= 0 && SC.st.f > 0) S->moon_e = 0.68f * atanf(SC.st.hrow / SC.st.f);
     BM = 21e-6f * fmaxf(S->turbidity, 0.5f) / 2.5f;
     if (dot(S->atmo_sun, S->atmo_sun) < 0.5f) S->atmo_sun = S->sun_dir;
     if (S->atmo_gain <= 0) S->atmo_gain = 1;
@@ -177,7 +185,7 @@ static float cloud_density(float u, float e, int cells) {
     if (e <= 0.005f) return 0;
     float dist = 1 / tanf(e);
     V3 p = v3(u * cells, dist * 0.6f, 0.37f);
-    float n = fbm3_px(p, 6, cells);
+    float n = fbm3_px(p, 4, cells);
     float shape = fbm3_px(v3(u * (cells / 2 > 0 ? cells / 2 : 1), dist * 0.25f, 7.1f), 3, cells / 2 > 0 ? cells / 2 : 1);
     float cover = SC.sky.cloud_cover;
     float d = sat((n * 0.9f + shape * 0.6f + (cover - 0.5f) * 1.1f) * 2.2f);
@@ -192,18 +200,21 @@ V3 sky_picture(V3 d, float u) {
     float e = asinf(clampf(d.y, -1, 1));
     if (e < 0) return L;
     // stars and the Milky Way (behind everything, dimmed by the bright sky)
-    float dark = sstep(0.25f, 0.0f, lum(L)) ;
+    const float U = NIGHT_U;
+    float dark = sstep(2.5f * U, 0.1f * U, lum(L));
     if (S->stars > 0 && dark > 0) {
         V3 sc = vs(1);
         float st = star_layer(u, e, 14, 14 * SC.st.f / SC.st.period_px, 0.35f * S->stars, 0.55f, &sc);
         float st2 = star_layer(u, e, 40, 40 * SC.st.f / SC.st.period_px, 0.25f * S->stars, 0.4f, &sc);
-        L = add(L, scl(sc, (st + st2 * 0.5f) * dark * 0.6f));
+        L = add(L, scl(sc, (st + st2 * 0.5f) * dark * 0.6f * (S->night ? 14 * U : 1)));
     }
     if (S->milky > 0 && dark > 0) {
-        float band = expf(-sq((e - 0.55f + 0.15f * sinf(u * TAU)) / 0.12f));
-        float n = fbm3_px(v3(u * 6, e * 18, 1.7f), 5, 6), dust = fbm3_px(v3(u * 12, e * 30, 4.1f), 4, 12);
+        // a band across the sky the picture shows, its noise square in pixels (u's cells over a repeat, e's over f)
+        float top = SC.st.f > 0 ? atanf(SC.st.hrow / SC.st.f) : 0.5f, asp = SC.st.f / fmaxf(SC.st.period_px, 1);
+        float band = expf(-sq((e - top * (0.62f + 0.18f * sinf(u * TAU))) / (0.22f * top)));
+        float n = fbm3_px(v3(u * 2, e * 2 * asp, 1.7f), 5, 2), dust = fbm3_px(v3(u * 4, e * 4 * asp, 4.1f), 4, 4);
         float m = band * sat(0.5f + n) * (1 - 0.7f * sstep(0.1f, 0.5f, dust));
-        L = add(L, scl(v3(0.55f, 0.6f, 0.75f), m * S->milky * 0.05f * dark));
+        L = add(L, scl(v3(0.55f, 0.6f, 0.75f), m * S->milky * 0.05f * dark * (S->night ? 14 * U : 1)));
     }
     // the moon (one in every repeat)
     if (S->moon > 0) {
@@ -216,10 +227,10 @@ V3 sky_picture(V3 d, float u) {
             float maria = fbm3(v3(dx / r * 1.5f, dy / r * 1.5f, 3), 4);
             float limb = sqrtf(fmaxf(0, 1 - sq(dd / r)));
             V3 mc = scl(v3(1.0f, 0.97f, 0.9f), (0.75f + 0.25f * limb) * (0.85f - 0.25f * sstep(0.0f, 0.4f, maria)));
-            L = lerp3(L, scl(mc, S->moon * 2.5f), disc);
+            L = lerp3(L, scl(mc, S->moon * 2.5f * (S->night ? 30 * U : 1)), disc);
         }
         float halo = expf(-dd / (r * 3.5f)) * 0.25f + expf(-dd / (r * 1.3f)) * 0.3f;
-        L = add(L, scl(v3(0.75f, 0.82f, 1.0f), halo * S->moon * 0.12f * (1 - disc)));
+        L = add(L, scl(v3(0.75f, 0.82f, 1.0f), halo * S->moon * 0.12f * (S->night ? 30 * U : 1) * (1 - disc)));
     }
     // the sun's disc (one in every repeat), when asked for
     if (S->sun_disc > 0) {
@@ -244,9 +255,10 @@ V3 sky_picture(V3 d, float u) {
             float mu = dot(d, as);
             float silver = powf(sat(mu), 12) * 3 + powf(sat(mu), 3) * 0.6f;
             V3 sunc = mul(SC.sky.sun_rad, vs(1));
-            if (S->night) sunc = scl(v3(0.6f, 0.7f, 1.0f), 0.02f + S->moon * 0.03f);
-            V3 amb = lerp3(S->ambient, lut(e, 1.2f), 0.5f);
+            if (S->night) { sunc = scl(S->sun_rad, 0.04f + 0.04f * S->moon); silver *= 0.3f; }
+            V3 amb = lerp3(S->ambient, mul(scl(lut(e, 1.2f), S->sky_gain * S->atmo_gain), S->tint), 0.5f);
             V3 cc = add(scl(sunc, (0.18f + 0.55f * lit) * (0.4f + silver)), scl(amb, 1.1f));
+            if (S->night) cc = add(scl(L, 1.3f), scl(sunc, (0.18f + 0.55f * lit) * (0.4f + silver)));   // moonlit: a little brighter than the sky
             if (dot(S->cloud_col, S->cloud_col) > 0) cc = mul(cc, S->cloud_col);
             // low sun: the undersides glow
             float under = sstep(0.25f, -0.05f, se);

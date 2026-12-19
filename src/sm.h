@@ -93,7 +93,9 @@ void worley3(V3 p, int px, float *f1, float *f2, uint32_t *id, V3 *cell_point);
 enum {   // procedural patterns (materials.c)
     PAT_PLAIN, PAT_STONE, PAT_ROCK, PAT_COBBLE, PAT_BRICK, PAT_PLASTER, PAT_WOOD, PAT_BARK, PAT_LEAF, PAT_NEEDLE,
     PAT_GRASS, PAT_GROUND, PAT_SAND, PAT_SNOW, PAT_MOSS, PAT_ROOF, PAT_THATCH, PAT_METAL, PAT_GLASS, PAT_WATERLILY,
-    PAT_PETAL, PAT_FUR, PAT_PAPER, PAT_WINDOW, PAT_FLAME, PAT_MOUNTAIN, PAT_PLANK, PAT_DIRTPATH, PAT_COUNT
+    PAT_PETAL, PAT_FUR, PAT_PAPER, PAT_WINDOW, PAT_FLAME, PAT_MOUNTAIN, PAT_PLANK, PAT_DIRTPATH,
+    PAT_IMAGE,                  // an image texture (tex): color times the texel at (u, v)
+    PAT_COUNT
 };
 typedef struct {
     char name[32];
@@ -110,6 +112,7 @@ typedef struct {
     float wet;                  // darker and glossier near the water line
     float alpha;                // 1: pattern decides cut-outs (leaf cards)
     float detail;               // fine stereo texture added to plain materials
+    int tex;                    // PAT_IMAGE: its texture (tex_add)
 } Material;
 
 typedef struct {                // what a material gives at a point
@@ -267,6 +270,15 @@ typedef struct {                // what the renderer knows of a surface point, i
 void mat_eval(const Material *m, const ShadeIn *in, Bsdf *b);   // b->n: perturbed canonical normal
 float mat_alpha(const Material *m, float u, float v, V3 pc);
 Material mat_default(void);
+// image textures: RGBA8 rows from the top (copied); u runs right and v down the image, wrapping
+int tex_add(const unsigned char *rgba8, int w, int h);          // its index, -1 if empty
+V3 tex_sample(int t, float u, float v, float *alpha);           // bilinear, sRGB-decoded colour; alpha 0..1
+
+// --------------------------------------------------------------------------------------------------- import.c
+// A model (.gltf, .glb, .obj) as one object: centred on x/z, its lowest point at base.y, its largest side `size`
+// metres (<= 0: the file's own units), its front (+z in the file) toward the viewer, turned by rot_y about y.
+// mat_override >= 0: that material for all of it.  Returns its triangles, or -1 with the reason in err.
+int import_model(const char *path, V3 base, float size, float rot_y, int mat_override, char *err, int errn);
 
 // ----------------------------------------------------------------------------------------------------- sky.c
 void sky_setup(void);

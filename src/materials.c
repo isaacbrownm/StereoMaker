@@ -193,6 +193,7 @@ float mat_alpha(const Material *m, float u, float v, V3 pc) {
         float petals = 0.32f + 0.16f * fabsf(cosf(a * 3));
         return r < petals ? 1 : 0;
     }
+    if (m->pat == PAT_IMAGE) { float a; tex_sample(m->tex, u, v, &a); return a; }
     return 1;
 }
 
@@ -430,6 +431,13 @@ static void pattern(const Material *m, V3 p, int px, const ShadeIn *in, Pat *o) 
     }
     case PAT_WINDOW: o->col = c1; break;
     case PAT_FLAME: o->col = c1; break;
+    case PAT_IMAGE: {
+        // the image, with a faint relief of noise so that its even areas still carry detail for the eyes
+        float a, n = F1(p, 1, 3, px);
+        o->col = scl(mul(c1, tex_sample(m->tex, in->u, in->v, &a)), 1 + 0.1f * n * m->detail);
+        o->h = n * 0.3f;
+        break;
+    }
     case PAT_MOUNTAIN: {
         float r = Rz(p, 1, 1, 1, 7, px), n = F1(p, 3, 4, px);
         o->col = lerp3(c2, c1, sat(r * 1.3f));
@@ -537,4 +545,49 @@ void mat_eval(const Material *m, const ShadeIn *in, Bsdf *b) {
         b->emit = scl(m->color2, pane * glow * (lum(m->color2) > 0.2f ? 6 : 0));
         b->rough = mixf(0.6f, 0.05f, pane);
     }
+}
+
+// ------------------------------------------------------------------------------------------------- image textures
+// Colour images (models' textures), kept as RGBA8 rows from the top.  Sampling is bilinear and wraps; u runs right
+// and v down the image (glTF's convention: an importer turns OBJ's upward v).  Colours are decoded from sRGB.
+typedef struct { unsigned char *px; int w, h; } Tex;
+static Tex *TEX;
+static int NTEX, CTEX;
+static float SRGB_LIN[256];
+
+int tex_add(const unsigned char *rgba8, int w, int h) {
+    if (!rgba8 || w <= 0 || h <= 0) return -1;
+    if (SRGB_LIN[255] == 0)
+        for (int i = 0; i < 256; i++) {
+            float c = i / 255.0f;
+            SRGB_LIN[i] = c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+        }
+    if (NTEX == CTEX) { CTEX = CTEX ? CTEX * 2 : 16; TEX = realloc(TEX, sizeof(Tex) * CTEX); }
+    Tex *t = &TEX[NTEX];
+    t->px = malloc((size_t)w * h * 4);
+    memcpy(t->px, rgba8, (size_t)w * h * 4);
+    t->w = w; t->h = h;
+    return NTEX++;
+}
+
+V3 tex_sample(int t, float u, float v, float *alpha) {
+    if (t < 0 || t >= NTEX) { if (alpha) *alpha = 1; return vs(1); }
+    const Tex *T = &TEX[t];
+    if (!(fabsf(u) < 1e6f)) u = 0;                  // (also NaN)
+    if (!(fabsf(v) < 1e6f)) v = 0;
+    u -= floorf(u); v -= floorf(v);
+    float x = u * T->w - 0.5f, y = v * T->h - 0.5f, fx0 = floorf(x), fy0 = floorf(y), fx = x - fx0, fy = y - fy0;
+    int x0 = (int)fx0 % T->w, y0 = (int)fy0 % T->h;
+    if (x0 < 0) x0 += T->w;
+    if (y0 < 0) y0 += T->h;
+    int x1 = x0 + 1 == T->w ? 0 : x0 + 1, y1 = y0 + 1 == T->h ? 0 : y0 + 1;
+    const unsigned char *p00 = T->px + ((size_t)y0 * T->w + x0) * 4, *p10 = T->px + ((size_t)y0 * T->w + x1) * 4;
+    const unsigned char *p01 = T->px + ((size_t)y1 * T->w + x0) * 4, *p11 = T->px + ((size_t)y1 * T->w + x1) * 4;
+    float w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+    V3 c;
+    c.x = w00 * SRGB_LIN[p00[0]] + w10 * SRGB_LIN[p10[0]] + w01 * SRGB_LIN[p01[0]] + w11 * SRGB_LIN[p11[0]];
+    c.y = w00 * SRGB_LIN[p00[1]] + w10 * SRGB_LIN[p10[1]] + w01 * SRGB_LIN[p01[1]] + w11 * SRGB_LIN[p11[1]];
+    c.z = w00 * SRGB_LIN[p00[2]] + w10 * SRGB_LIN[p10[2]] + w01 * SRGB_LIN[p01[2]] + w11 * SRGB_LIN[p11[2]];
+    if (alpha) *alpha = (w00 * p00[3] + w10 * p10[3] + w01 * p01[3] + w11 * p11[3]) * (1 / 255.0f);
+    return c;
 }

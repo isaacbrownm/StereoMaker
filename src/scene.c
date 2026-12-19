@@ -192,11 +192,11 @@ static void mood(const char *m) {
         F->density = 0.002f; F->color = v3(0.85f, 0.8f, 1.0f); K->bloom = 0.08f; K->saturation = 1.05f;
         S->night = 1;
     } else if (!strcasecmp(m, "night")) {
-        S->atmo_sun = sun_from(185, -13); S->atmo_gain = 60; S->tint = v3(0.55f, 0.75f, 1.3f);
+        S->atmo_sun = vs(0); S->atmo_gain = 0; S->tint = v3(0.7f, 0.85f, 1.25f); K->exposure = -2.0f;
         S->sun_dir = sun_from(200, 35); S->sun_rad = v3(0.05f, 0.065f, 0.11f);
-        S->stars = 1; S->milky = 0.6f; S->moon = 1; S->moon_u = 0.5f; S->moon_e = 0.55f; S->moon_size = 0.022f;
-        S->clouds = 0.5f; S->cloud_cover = 0.3f; S->night = 1;
-        F->density = 0.0015f; F->color = v3(0.7f, 0.8f, 1.0f); K->bloom = 0.09f; K->contrast = 1.03f; K->punch = 0.9f;
+        S->stars = 1; S->milky = 0.6f; S->moon = 1; S->moon_u = 0.5f; S->moon_e = 0; S->moon_size = 0.011f;
+        S->clouds = 0.35f; S->cloud_cover = 0.3f; S->night = 1;
+        F->density = 0.0015f; F->color = v3(0.7f, 0.8f, 1.0f); K->bloom = 0.09f; K->contrast = 1.03f; K->punch = 0.9f; K->saturation = 0.85f; K->warmth = -0.3f;
     } else if (!strcasecmp(m, "mist")) {
         S->sun_dir = sun_from(150, 20); S->turbidity = 6; F->density = 0.02f; F->height = 15; F->mist = 0.04f; F->mist_h = 1.5f;
         S->clouds = 0.9f; S->cloud_cover = 0.7f; K->punch = 0.5f; K->saturation = 0.9f;
@@ -229,7 +229,7 @@ static int at_of(Line *L, V3 *p, int *has_y) {
 
 static int is_thing(const char *w) {
     static const char *T[] = {"tree", "bush", "rock", "house", "lantern", "lamp", "sphere", "box", "cylinder", "cone",
-                              "fern", "flower", "mushroom", "boulder", 0};
+                              "fern", "flower", "mushroom", "boulder", "model", 0};
     for (int i = 0; T[i]; i++) if (!strcmp(w, T[i])) return 1;
     return 0;
 }
@@ -270,6 +270,51 @@ static int SEEDC = 1;
 static int seed_of(Line *L) { return geti(L, "seed", 0) ? geti(L, "seed", 0) * 7919 + 17 : (SEEDC++ * 104729 + SC.seed * 31); }
 
 // a placed thing, n_per_repeat times across the repeat (each its own seed)
+// A thing wider than the repeat at its depth would run into its own copies (they make one solid wall that cannot
+// be fused).  Its width is measured in copy coordinates (repeats), over every vertex it made; if it spans more than
+// FIT of a repeat it is shrunk about its base until it fits.
+#define FIT 0.9f
+static int LIGHTS_BEFORE;
+static float c_span(int v0, int v1) {
+    float lo = 1e30f, hi = -1e30f;
+    for (int i = v0; i < v1; i++) { float c = copy_coord(SC.vert[i].p); lo = fminf(lo, c); hi = fmaxf(hi, c); }
+    return hi - lo;
+}
+static void fit_thing(Line *L, int v0, int o0, V3 base) {
+    int v1 = SC.nv;
+    if (v1 <= v0) return;
+    float span = c_span(v0, v1);
+    // foliage may reach into its copies' (a canopy that joins its neighbours fuses as one band); solid things not
+    float fit = !strcmp(L->word, "tree") || !strcmp(L->word, "bush") ? 1.5f : FIT;
+    if (span <= fit) return;
+    const char *f = get(L, "fit");
+    if (f && !strcasecmp(f, "keep")) {
+        say("warning", "line %d: \"%s\" is %.1f repeats wide at %.0f m: its copies run into each other (fit=keep)", L->line, L->word, span, base.z);
+        return;
+    }
+    float total = 1;
+    for (int it = 0; it < 6 && span > fit; it++) {
+        float s = fit / span * 0.98f;
+        total *= s;
+        for (int i = v0; i < v1; i++) SC.vert[i].p = add(base, scl(sub(SC.vert[i].p, base), s));
+        span = c_span(v0, v1);
+    }
+    for (int o = o0; o < SC.nobj; o++) {
+        Object *ob = &SC.obj[o];
+        ob->bmin = vs(1e30f); ob->bmax = vs(-1e30f);
+        for (int t = ob->t0; t < ob->t1; t++)
+            for (int k = 0; k < 3; k++) {
+                V3 q = SC.vert[SC.tri[t * 3 + k]].p;
+                ob->bmin = v3(fminf(ob->bmin.x, q.x), fminf(ob->bmin.y, q.y), fminf(ob->bmin.z, q.z));
+                ob->bmax = v3(fmaxf(ob->bmax.x, q.x), fmaxf(ob->bmax.y, q.y), fmaxf(ob->bmax.z, q.z));
+            }
+        ob->scale *= total;
+    }
+    for (int i = 0; i < SC.nlight; i++)
+        if (i >= LIGHTS_BEFORE) { SC.light[i].p = add(base, scl(sub(SC.light[i].p, base), total)); SC.light[i].r *= total; }
+    say("fixed", "line %d: \"%s\" at %.0f m was wider than the repeat there (%.2f m): shrunk to %.0f%%; place it deeper, or make the picture's repeat wider (stereo period=), to keep its size",
+        L->line, L->word, base.z, period_m(base.z), total * 100);
+}
 typedef void (*place_fn)(Line *L, V3 p, int seed);
 static void place(Line *L, place_fn fn) {
     V3 p; int hy;
@@ -283,7 +328,10 @@ static void place(Line *L, place_fn fn) {
         if (n > 1) q.x = p.x + ((i + 0.5f) / n - 0.5f) * period_m(p.z);
         if (!hy) q.y = terrain_h(q.x, q.z);
         if (q.z - SC.st.z0 < 0.3f) { say("warning", "line %d: \"%s\" at %.1f m is nearer than the picture can show; left out", L->line, L->word, q.z); return; }
+        int v0 = SC.nv, o0 = SC.nobj;
+        LIGHTS_BEFORE = SC.nlight;
         fn(L, q, seed + i * 7);
+        if (n == 1) fit_thing(L, v0, o0, q);
     }
 }
 
@@ -341,6 +389,21 @@ static void p_shape(Line *L, V3 p, int seed) {
         mb_cylinder(v3(0, 0, 0), v3(0, h, 0), r, !strcmp(w, "cone") ? 0 : r, 48, 3);
     }
     mb_end_object();
+}
+
+// an imported model (glTF, glb or OBJ): size= its largest dimension in metres (0: the file's own units)
+static void p_model(Line *L, V3 p, int seed) {
+    (void)seed;
+    const char *f = get(L, "file");
+    if (!f && L->nplain) f = L->plain[0];
+    if (!f) { say("error", "line %d: model needs file=path (a .gltf, .glb or .obj)", L->line); return; }
+    char path[1200];
+    if (f[0] == '/') snprintf(path, sizeof path, "%s", f); else snprintf(path, sizeof path, "%s%s", FILE_DIR, f);
+    char err[256] = "";
+    int mo = get(L, "material") || get(L, "color") || get(L, "colour") ? getmat(L, "plastic") : -1;
+    int n = import_model(path, p, getf(L, "size", 2), getf(L, "turn", 0) * PI / 180, mo, err, sizeof err);
+    if (n < 0) say("error", "line %d: %s", L->line, err);
+    else say("note", "line %d: %s", L->line, err);
 }
 
 static void scatter_line(Line *L) {
@@ -432,8 +495,8 @@ static void pass2(Line *L) {
         }
         float s = getf(L, "strength", 1);
         V3 c = getc_(L, "color", vs(-1));
-        SC.sky.sun_rad = vs(0);
-        sky_setup();
+        if (!SC.sky.night) { SC.sky.sun_rad = vs(0); sky_setup(); }   // the daylight follows the sun's height
+        else if (SC.sky.atmo_gain < 0.5f) { SC.sky.atmo_sun = vs(0); SC.sky.atmo_gain = 0; sky_setup(); }  // moonlit sky follows the moon
         if (c.x >= 0) SC.sky.sun_rad = scl(c, lum(SC.sky.sun_rad) / fmaxf(lum(c), 1e-4f));
         SC.sky.sun_rad = scl(SC.sky.sun_rad, s);
     } else if (!strcmp(w, "sky")) {
@@ -445,7 +508,7 @@ static void pass2(Line *L) {
         float mp[2];
         if (getv(L, "moon_at", mp, 2) == 2) { S->moon_u = mp[0]; S->moon_e = mp[1] * PI / 180; }
         S->moon_size = getf(L, "moon_size", S->moon_size / (PI / 180)) * PI / 180;
-        if (S->moon_size <= 0) S->moon_size = 0.022f;
+        if (S->moon_size <= 0) S->moon_size = 0.011f;
         S->tint = getc_(L, "tint", S->tint);
         S->cloud_col = getc_(L, "cloud_color", S->cloud_col);
     } else if (!strcmp(w, "fog") || !strcmp(w, "air")) {
@@ -475,7 +538,7 @@ static void pass2(Line *L) {
         for (int i = 0; i < L->nkv; i++) L->used[i] = 1;
     } else if (!strcmp(w, "mountains") || !strcmp(w, "hills")) {
         int hills = !strcmp(w, "hills");
-        float d = getf(L, "distance", hills ? 150 : 700), h = getf(L, "height", hills ? 25 : 160);
+        float d = getf(L, "distance", hills ? 150 : 700), h = getf(L, "height", d * (hills ? 0.08f : 0.11f));
         asset_mountains(d, h, getf(L, "snow", hills ? 0 : 0.4f), get(L, "material") ? getmat(L, "mountain") : hills ? mat_find("forest floor") : -1, seed_of(L));
     } else if (!strcmp(w, "tree")) place(L, p_tree);
     else if (!strcmp(w, "bush")) place(L, p_bush);
@@ -486,6 +549,7 @@ static void pass2(Line *L) {
     else if (!strcmp(w, "house")) place(L, p_house);
     else if (!strcmp(w, "lantern")) place(L, p_lantern);
     else if (!strcmp(w, "lamp")) place(L, p_lamp);
+    else if (!strcmp(w, "model")) place(L, p_model);
     else if (!strcmp(w, "sphere") || !strcmp(w, "box") || !strcmp(w, "cylinder") || !strcmp(w, "cone")) place(L, p_shape);
     else if (!strcmp(w, "wall")) {
         const char *s = get(L, "style");

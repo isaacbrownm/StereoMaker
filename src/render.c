@@ -445,9 +445,10 @@ static V3 radiance(Surf *s, V3 wo, float c, Rng *r, int maxb, int count_balls, V
         V3 nf = normal_frame(c, s->copy, b.n);
         V3 ngf = normal_frame(c, s->copy, s->in.ngc);
         int thin = b.translucent > 0 || (SC.mat[s->mat].alpha > 0 && s->kind == 1);
-        if (dot(ngf, wo) < 0) {
-            if (thin || b.transmit < 0.5f) { ngf = neg(ngf); nf = neg(nf); }
-        }
+        // seen from behind: a thin sheet (a leaf) is lit on that side; a solid surface only if clearly so (a mesh
+        // turned inside out) - a grazing hit on the far side of coarse terrain keeps its normal, or it would go black
+        float gw = dot(ngf, wo);
+        if (gw < 0 && (thin || (b.transmit < 0.5f && gw < -0.15f))) { ngf = neg(ngf); nf = neg(nf); }
         if (b.transmit < 0.5f && dot(nf, wo) < 0.02f) nf = norm(mad(nf, ngf, 0.05f - dot(nf, wo)));
         if (depth == 0) { if (alb_out) *alb_out = b.albedo; if (n_out) *n_out = nf; }
         if (s->kind == 2) { if (count_balls) L = add(L, mul(T, b.emit)); break; }
