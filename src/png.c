@@ -1,7 +1,8 @@
-// png.h - PNG files: reading the colour images a scene's models and panels use (import.h), and writing the
-// stereogram and its depth picture.  zlib does the compression either way.
+// png.c - PNG files: reading colour images (models' textures, panels) and writing the pictures.  zlib does the
+// compression.
+#include "sm.h"
+#include <zlib.h>
 
-// ------------------------------------------------------------------------------------------------------------------
 // READING: any of its colour types at 8 or 16 bits (not interlaced), to RGBA8
 
 static uint32_t get32(const unsigned char *p) {
@@ -85,11 +86,19 @@ static unsigned char *png_decode(const unsigned char *b, long n, int *w, int *h)
     return out;
 }
 
-// ------------------------------------------------------------------------------------------------------------------
-// WRITING: a filmic tone curve, then an 8-bit sRGB PNG
-
-static float aces(float x) { return clampf((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f), 0, 1); }
-static float lin2srgb(float x) { return x <= 0.0031308f ? 12.92f * x : 1.055f * powf(x, 1 / 2.4f) - 0.055f; }
+unsigned char *png_read(const char *path, int *w, int *h) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *b = malloc(n);
+    if (fread(b, 1, n, f) != (size_t)n) { fclose(f); free(b); return 0; }
+    fclose(f);
+    unsigned char *px = png_decode(b, n, w, h);
+    free(b);
+    return px;
+}
 
 static void put32(unsigned char *p, uint32_t v) {
     p[0] = (unsigned char)(v >> 24);
@@ -110,12 +119,12 @@ static void png_chunk(FILE *f, const char *type, const unsigned char *data, uint
 }
 
 // 8-bit RGB rows (w * 3 bytes each) to a PNG file
-static int png_save(const char *path, int w, int h, const unsigned char *px) {
-    size_t row = (size_t)w * 3 + 1, n = row * h;
+int png_write(const char *path, int w, int h, int ch, const unsigned char *px) {
+    size_t row = (size_t)w * ch + 1, n = row * h;
     unsigned char *raw = malloc(n);
     for (int y = 0; y < h; y++) {
         raw[y * row] = 0;
-        memcpy(raw + y * row + 1, px + (size_t)y * w * 3, (size_t)w * 3);
+        memcpy(raw + y * row + 1, px + (size_t)y * w * ch, (size_t)w * ch);
     }
     uLongf zn = compressBound(n);
     unsigned char *z = malloc(zn);
@@ -130,38 +139,12 @@ static int png_save(const char *path, int w, int h, const unsigned char *px) {
     unsigned char ih[13] = {0};
     put32(ih, (uint32_t)w);
     put32(ih + 4, (uint32_t)h);
-    ih[8] = 8;                                     // 8 bits, RGB
-    ih[9] = 2;
+    ih[8] = 8;                                     // 8 bits, grey / RGB / RGBA
+    ih[9] = ch == 1 ? 0 : ch == 4 ? 6 : 2;
     fwrite(sig, 1, 8, f);
     png_chunk(f, "IHDR", ih, 13);
     png_chunk(f, "IDAT", z, (uint32_t)zn);
     png_chunk(f, "IEND", 0, 0);
     free(z);
     return fclose(f) == 0;
-}
-
-// API: a render's linear colour (w * h * 3) as a PNG: times exposure, through the tone curve, to sRGB, dithered
-int st_write_png(const char *path, int w, int h, const float *rgb, float exposure) {
-    unsigned char *px = malloc((size_t)w * h * 3);
-    for (size_t i = 0; i < (size_t)w * h * 3; i++) {
-        int x = (int)(i / 3 % w), y = (int)(i / 3 / w), c = (int)(i % 3);
-        float v = rgb[i] * exposure;
-        float dither = ((((x * 73 + y * 151 + c * 37) * 2654435761u) >> 24) / 255.0f - 0.5f) / 255.0f;
-        px[i] = (unsigned char)(clampf(lin2srgb(aces(v > 0 && isfinite(v) ? v : 0)) + dither, 0, 1) * 255 + 0.5f);
-    }
-    int ok = png_save(path, w, h, px);
-    free(px);
-    return ok;
-}
-
-// the separation as a picture: near bright, far dark (the sky black)
-static int depth_png(const char *path, int w, int h, const float *sep, float e) {
-    unsigned char *px = malloc((size_t)w * h * 3);
-    for (size_t i = 0; i < (size_t)w * h; i++) {
-        float s = sep[i] > 0 ? sep[i] / e : 1;
-        px[i * 3] = px[i * 3 + 1] = px[i * 3 + 2] = (unsigned char)(255 * clampf((1 - s) / (1 - 0.3f), 0, 1) + 0.5f);
-    }
-    int ok = png_save(path, w, h, px);
-    free(px);
-    return ok;
 }

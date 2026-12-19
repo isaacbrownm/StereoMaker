@@ -65,6 +65,7 @@ static inline int st_current_copy(void);
 #include <string.h>
 
 static __thread int ST_COPY;            // the copy being traced, for st_current_copy()
+static __thread int ST_COPY_LIMIT = 1 << 30;   // at most this many copies are tried per ray (sideways rays meet endless rows)
 
 // ------------------------------------------------------------------------------------------------------ vector layer
 // stv holds ST_W lanes.  stv_le / stv_lt give one bit per lane.  stv_flip(a, s) is a with its sign flipped where s is
@@ -550,7 +551,7 @@ static float st_reach(const st_scene *S) {
             float px[3] = {k->v0x[i], k->v0x[i] + k->e1x[i], k->v0x[i] + k->e2x[i]};
             float pz[3] = {k->v0z[i], k->v0z[i] + k->e1z[i], k->v0z[i] + k->e2z[i]};
             for (int q = 0; q < 3; q++) {
-                float c = fabsf(px[q] / (S->a * fmaxf(pz[q], 1.0f)));
+                float c = fabsf(px[q] / (S->a * fmaxf(pz[q], 0.02f)));
                 if (c > ce) ce = c;
             }
         }
@@ -560,7 +561,7 @@ static float st_reach(const st_scene *S) {
         const st_sblock *k = &S->sph.sblk[b];
         for (int i = 0; i < 8; i++) {
             if (!(k->l.mask[ST_CLOSEST] >> i & 1) || (S->flags[k->l.prim[i]] & ST_F_CLIP)) continue;
-            float zmin = fmaxf(k->cz[i] - k->r[i], 1.0f), zmax = fmaxf(k->cz[i] + k->r[i], 1.0f);
+            float zmin = fmaxf(k->cz[i] - k->r[i], 0.02f), zmax = fmaxf(k->cz[i] + k->r[i], 0.02f);
             float x0 = k->cx[i] - k->r[i], x1 = k->cx[i] + k->r[i];
             float c1 = fmaxf(fabsf(x0 / (S->a * zmin)), fabsf(x1 / (S->a * zmin)));
             float c2 = fmaxf(fabsf(x0 / (S->a * zmax)), fabsf(x1 / (S->a * zmax)));
@@ -864,6 +865,7 @@ ST_INLINE int st_world_mode(const st_scene *S, const float o[3], const float d[3
     // ray mapped back by T^-n, traced over that stretch.
     const float al = A * o[2], ga = A * d[2];
     int found = 0;
+    int tried = 0;
     for (int k = 0; k <= nhi - nlo; k++) {
         int n = up ? nlo + k : nhi - k;
         float clo = fmaxf(cmin, n - CE), chi = fminf(cmax, n + CE);
@@ -880,6 +882,7 @@ ST_INLINE int st_world_mode(const st_scene *S, const float o[3], const float d[3
         float mg = 2e-3f * (hi - lo) + 1e-3f * (fabsf(lo) + 1);
         float tl = fmaxf(t0, lo - mg), th = fminf(t1, hi + mg);
         if (tl >= best) break;
+        if (++tried > ST_COPY_LIMIT) break;
 
         const float oc[3] = {o[0] - (float)n * al, o[1], o[2]}, dc[3] = {d[0] - (float)n * ga, d[1], d[2]};
         const float rdc[3] = {st_inv(dc[0]), rd1, rd2};
